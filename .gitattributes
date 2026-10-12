@@ -1,0 +1,89 @@
+# .gitattributes for an Unreal Engine project.
+#
+# Large binary assets are stored with Git LFS so repository history stays small
+# and clones stay fast. Git LFS must be installed on every machine that clones
+# this repo (run once per machine):
+#
+#   git lfs install
+#
+# Files matching an "filter=lfs" rule below are replaced in the repo by a small
+# text pointer; the real binary is fetched from the LFS store on checkout.
+
+# ---------------------------------------------------------------------------
+# Line endings
+# Normalize text to LF inside the repo; Git converts on checkout per the
+# platform. Keeps text diffs clean across Windows and Linux.
+# ---------------------------------------------------------------------------
+* text=auto
+
+*.cpp      text
+*.h        text
+*.hpp      text
+*.c        text
+*.cs       text
+*.ini      text
+*.cfg      text
+*.txt      text
+*.md       text
+*.xml      text
+*.json     text
+*.uproject text
+*.uplugin  text
+
+# ---------------------------------------------------------------------------
+# Unreal binary assets via LFS
+# ---------------------------------------------------------------------------
+*.uasset filter=lfs diff=lfs merge=lfs -text
+*.umap   filter=lfs diff=lfs merge=lfs -text
+*.upk    filter=lfs diff=lfs merge=lfs -text
+*.udk    filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# Textures / images
+# ---------------------------------------------------------------------------
+*.png  filter=lfs diff=lfs merge=lfs -text
+*.jpg  filter=lfs diff=lfs merge=lfs -text
+*.jpeg filter=lfs diff=lfs merge=lfs -text
+*.bmp  filter=lfs diff=lfs merge=lfs -text
+*.tga  filter=lfs diff=lfs merge=lfs -text
+*.tif  filter=lfs diff=lfs merge=lfs -text
+*.tiff filter=lfs diff=lfs merge=lfs -text
+*.exr  filter=lfs diff=lfs merge=lfs -text
+*.hdr  filter=lfs diff=lfs merge=lfs -text
+*.psd  filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# 3D models
+# ---------------------------------------------------------------------------
+*.fbx   filter=lfs diff=lfs merge=lfs -text
+*.obj   filter=lfs diff=lfs merge=lfs -text
+*.3ds   filter=lfs diff=lfs merge=lfs -text
+*.blend filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# Audio
+# ---------------------------------------------------------------------------
+*.wav  filter=lfs diff=lfs merge=lfs -text
+*.mp3  filter=lfs diff=lfs merge=lfs -text
+*.ogg  filter=lfs diff=lfs merge=lfs -text
+*.flac filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# Video
+# ---------------------------------------------------------------------------
+*.mp4 filter=lfs diff=lfs merge=lfs -text
+*.mov filter=lfs diff=lfs merge=lfs -text
+*.avi filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# Fonts
+# ---------------------------------------------------------------------------
+*.ttf filter=lfs diff=lfs merge=lfs -text
+*.otf filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# Archives
+# ---------------------------------------------------------------------------
+*.zip filter=lfs diff=lfs merge=lfs -text
+*.7z  filter=lfs diff=lfs merge=lfs -text
+*.rar filter=lfs diff=lfs merge=lfs -text
