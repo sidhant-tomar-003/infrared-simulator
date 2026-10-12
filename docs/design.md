@@ -1,0 +1,337 @@
+# Design
+
+This document describes the architecture and the thermal/sensor model. It is the
+technical companion to `requirements.md`.
+
+## 1. High-level architecture
+
+```
+  Scene  ->  SceneCaptureComponent2D  ->  Render Target (sensor resolution)
+                      |                           |
+             temperature provider        IR post-process material
+             (stencil / material /                |
+              zero-touch)                 +--------------------------+
+                                          | 1. apparent temperature  |
+                                          | 2. radiance (SB law)     |
+                                          | 3. range / atmosphere    |
+                                          | 4. MTF blur              |
+                                          | 5. noise (temporal+FPN)  |
+                                          | 6. AGC                   |
+                                          | 7. palette               |
+                                          +--------------------------+
+                                                     |
+                                          UMG widget (upscale to output)
+```
+
+The sensor is a reusable actor (`BP_IRSensor`) wrapping the capture component. The
+filter is a post-process material plus a Material Parameter Collection (MPC). The
+split lets the scene-facing capture and the sensor model evolve independently.
+
+## 2. The constraint that shapes everything
+
+In UE's deferred renderer, a post-process material can only sample the GBuffer:
+base colour, normal, metallic, roughness, specular, scene depth, and custom
+depth/stencil. There is no free "temperature" channel. So authored temperature must
+be transported into something the post-process can read. That transport choice is
+the temperature provider, and it is the main modularity-versus-fidelity lever.
+
+## 3. Temperature providers
+
+All providers output the same thing: a normalized **apparent temperature** per
+pixel, in Kelvin or in degrees relative to ambient. Downstream stages do not care
+which provider produced it.
+
+### 3.1 Stencil-class provider (default)
+
+- Objects are tagged with a Custom Stencil integer class.
+- A lookup table maps each class to `(delta_T_from_ambient, emissivity)`.
+- The post-process reads Custom Stencil, looks up the class, and computes
+  `T_apparent = T_ambient + delta_T_class`.
+- The LUT is held in the MPC (vector array) or a tiny 1D lookup texture.
+
+#### Scenario profiles
+
+The class lookup table is not fixed. It is grouped into **scenario profiles**, each
+a dictionary that redefines what the stencil classes mean for a given mission. This
+keeps the same sensor usable across very different environments by swapping one data
+asset instead of re-authoring the model.
+
+Two slots are reserved and keep the same stencil ID across every profile, so the
+targets you care about stay on consistent IDs when you switch scenarios:
+
+- **Class 4 = warm body** (wildlife, survivor, person in water).
+- **Class 5 = hotspot / fire** (flame, smoulder, engine, flare).
+
+Class 0 is the profile's **default background**, used for any untagged surface, so an
+untagged scene reads as sensible terrain rather than falling through to the
+zero-touch proxy. Classes 1 to 3 and 6 are scenario-specific.
+
+**Forest / wildland (default profile).** Untagged reads as dry/grassy terrain.
+
+| Stencil | Class                        | Typical delta_T vs ambient | Emissivity |
+|---------|------------------------------|----------------------------|------------|
+| 0       | dry / grassy terrain (bg)    | + small (solar loaded)     | 0.92       |
+| 1       | foliage / canopy             | ~0                         | 0.96       |
+| 2       | bare soil / rock             | + small                    | 0.90       |
+| 3       | water                        | - small                    | 0.96       |
+| 4       | warm body (wildlife/person)  | + moderate (skin)          | 0.98       |
+| 5       | hotspot / fire               | + large                    | 0.90       |
+| 6       | man-made / metal             | variable, low emissivity   | 0.10-0.30  |
+
+**Urban / earthquake disaster relief.** Untagged reads as concrete/rubble; the point
+is spotting survivors and fires in a built-up, collapsed environment.
+
+| Stencil | Class                        | Typical delta_T vs ambient | Emissivity |
+|---------|------------------------------|----------------------------|------------|
+| 0       | concrete / rubble (bg)       | + small (solar loaded)     | 0.92       |
+| 1       | asphalt / road               | + moderate (solar loaded)  | 0.93       |
+| 2       | void / cavity / shadowed gap | - small (cooler)           | 0.90       |
+| 3       | water / leak                 | - small                    | 0.96       |
+| 4       | warm body (survivor)         | + moderate                 | 0.98       |
+| 5       | hotspot / fire / smoulder    | + large                    | 0.90       |
+| 6       | vehicle / structural metal   | variable, low emissivity   | 0.10-0.30  |
+
+**Flood / sea rescue.** Untagged reads as open water; warm bodies stand out strongly
+against a cool background.
+
+| Stencil | Class                        | Typical delta_T vs ambient | Emissivity |
+|---------|------------------------------|----------------------------|------------|
+| 0       | open water (bg)              | - small (cool)             | 0.96       |
+| 1       | shore / land                 | + small                    | 0.92       |
+| 2       | debris / flotsam             | ~0                         | 0.94       |
+| 3       | wet / submerged structure    | - small                    | 0.95       |
+| 4       | warm body (person in water)  | + moderate                 | 0.98       |
+| 5       | hotspot / engine / flare     | + large                    | 0.90       |
+| 6       | boat / hull / metal          | variable, low emissivity   | 0.10-0.30  |
+
+Profiles are implemented as data assets (a `DataTable` of class rows, or a preset of
+MPC vector-array values). The active profile is selected on the sensor actor and
+populates the `ClassLUT` the material samples, so switching mission type is a
+runtime data swap with no material changes. Values above are starting points and are
+tuned per profile. Adding a new scenario is adding a new profile asset.
+
+### 3.2 Material-authored provider (override)
+
+- Scene materials opt in by inheriting a shared base layer that contains a branch:
+  when the global MPC flag `ThermalMode` is on, the material goes unlit and writes
+  its authored temperature (as a function of ambient) into emissive; otherwise it
+  renders normally.
+- A dedicated capture pass (or a capture with `ThermalMode` on) reads that emissive
+  as the radiometric signal.
+- Where present, this overrides the stencil class for those surfaces.
+
+### 3.3 Zero-touch fallback
+
+- For untagged, non-authored surfaces, derive a coarse apparent temperature from the
+  GBuffer (ambient baseline plus small modifiers from luminance and roughness).
+- Guarantees output on an untouched scene; lowest fidelity.
+
+### 3.4 Solar loading and time of day
+
+A thermal sensor sees emitted heat, not reflected light, so the sun does not appear
+as glare or specular highlights. It appears as heating. Three terms sit on top of
+the provider's base apparent temperature, and all three are stateless and cheap:
+
+1. **Ambient as master dial.** `T_ambient` is a function of time of day, so one
+   control sets the baseline the whole scene sits around (cooler at night, warmer by
+   day).
+
+2. **Instantaneous solar loading (directional heating).**
+   `dT_solar = f_cloud * S * k_solar_class * max(0, dot(N, L_sun))`
+   - `N` is the world normal (available in the GBuffer), `L_sun` the sun direction
+     (a parameter, or read from the level's directional light), `S` a solar-intensity
+     scalar tied to time of day (0 at night, peak in the afternoon), and
+     `k_solar_class` the per-class solar absorptivity. `f_cloud` is the cloud factor
+     from item 4.
+   - Produces sun-versus-shade differential and the sun-baked false hotspots that
+     matter for fire discrimination. Thermal crossover falls out naturally as
+     `S` approaches 0, and overcast flattens the differential as `f_cloud` drops.
+   - Approximation: with no shadow sample this heats a sun-facing surface even when
+     another object occludes it. Optional later refinement is to sample the engine's
+     lit result as a sun-exposure mask.
+
+3. **Diurnal thermal lag (thermal inertia), stateless.** Under a daily periodic
+   heating cycle, a surface settles into a phase-lagged, amplitude-damped version of
+   the forcing, so inertia is modeled per class by a phase lag and an amplitude, both
+   derived from one `thermal_inertia_class` value, instead of integrating heat over
+   time:
+   `T_apparent(t) = T_ambient(t) + dT_class + dT_solar + f_cloud * A_class * daily(t - phi_class)`
+   where `daily()` is the normalized diurnal curve, `A_class` the amplitude (low for
+   low-mass leaves, high for heat-retaining rock or water), and `phi_class` the lag
+   (near zero for thin objects, hours for dense or wet mass). This reproduces the
+   afternoon peak, warm water and warm roads at night, and low-mass objects tracking
+   air temperature, with no per-frame state.
+
+4. **Cloud cover, stateless.** A single `CloudCover` scalar in [0, 1] (0 clear, 1
+   fully overcast) reduces solar heating through a factor `f_cloud = 1 - CloudCover`
+   (the curve can be shaped). It multiplies both the instantaneous solar term and the
+   diurnal amplitude, so one control covers "less direct sun right now" and "less heat
+   banked over the day." Using the same scalar for both reads as "it has been about
+   this cloudy on average all day," which is the intended simplification. To decouple
+   a clear morning from an overcast afternoon, split it later into a current
+   `CloudCover` and a `CloudHistory` scalar feeding the two terms separately. The same
+   parameter can later also damp night-time radiative sky cooling, which cloud cover
+   physically reduces, once that term exists.
+
+The final apparent temperature feeding section 4 is the provider base plus these
+terms. What this deliberately does not model is event-driven thermal history (a
+surface shaded by a passing cloud an hour ago, an engine cooling after shutoff, heat
+diffusing from a just-ignited fire); that needs a stateful transient simulation and
+is out of scope (see requirements section 6).
+
+## 4. Radiometry and range model
+
+### 4.1 Apparent temperature to radiance
+
+Broadband Stefan-Boltzmann approximation:
+
+```
+L_obj = emissivity * sigma * T_apparent^4
+```
+
+`sigma` is folded into a single tunable gain, since absolute radiometric units are
+not the goal. A linearized form around ambient is available for cheaper math:
+
+```
+L_obj ~= L_ambient + k * (T_apparent - T_ambient)
+```
+
+### 4.2 Range-driven attenuation and fidelity (unit-agnostic)
+
+Let `d` be scene depth at the pixel. Distance effects are driven by two sensor
+parameters: `beta` (atmospheric extinction) and `R_ref` (characteristic sensor
+range). Define normalized range `r = d / R_ref`.
+
+- **Atmospheric blend:** `tau = exp(-beta * d)`;
+  `L_sensor = tau * L_obj + (1 - tau) * L_path`, where `L_path` is the
+  ambient/path radiance. Distant objects wash toward ambient.
+- **Contrast falloff:** scene contrast is additionally scaled by a function of `r`
+  so a short-range sensor loses detail quickly. For example
+  `contrast_scale = exp(-r)` or a configurable curve.
+- **Noise growth:** effective NETD scales up with `r`, so far objects are noisier.
+- **Blur growth:** MTF blur radius grows with `r` (atmospheric and diffraction
+  blur).
+
+Because everything is expressed through `beta` and `R_ref`, a "can't see past ~10 m"
+sensor and a "good to kilometres" sensor are the same shader with different
+parameter values. No distance constant is baked into the material.
+
+## 5. Sensor effects
+
+- **Temporal noise (NETD):** per-detector random value, reseeded per frame from a
+  time parameter, amplitude from the NETD control (and range per 4.2).
+- **Fixed-pattern noise:** a static or slowly drifting per-detector offset/gain,
+  sampled in sensor-pixel space so it is stable across frames.
+- **MTF blur:** separable Gaussian with radius in texel units (`1 / RT_size`),
+  optionally angular via FOV, growing with range.
+- **Dead/hot pixels, vignetting:** optional, toggleable.
+
+## 6. Tone mapping and palette
+
+- **AGC:** estimate the frame's radiance min/max (or a percentile window) and map to
+  0..1. Manual gain/level override available. Min/max estimation can use a cheap
+  downsample or a running approximation to stay within budget.
+- **Palette:** white-hot (identity), black-hot (invert), and a false-colour ramp
+  (for example ironbow) via a 1D gradient texture or analytic ramp. Selected by an
+  MPC index.
+
+## 7. Resolution-agnostic strategy
+
+- Render target size is a parameter. The material never references a pixel count.
+- Texel size `1 / RT_size` drives every kernel; angular size via FOV where a
+  real-world angle matters.
+- Noise is one sample per detector at sensor resolution.
+- Display upscale is a separate UMG stage with a selectable filter and does not feed
+  back into the model.
+
+## 8. Performance strategy
+
+- Dominant cost is the scene re-render from the capture, not the post-process math.
+- Levers: capture only needed show-flags, capture on demand versus every frame where
+  the use case allows, lower sensor resolution, and standard scalability settings.
+- The post-process is cheap at sensor resolution; AGC's min/max pass is the one part
+  to keep lightweight (downsample rather than full-resolution reduction).
+- Sensor resolution is the primary dial toward the 60 fps target.
+
+## 9. Material Parameter Collection schema (MPC_IRSensor)
+
+| Parameter            | Type   | Meaning                                         |
+|----------------------|--------|-------------------------------------------------|
+| AmbientTemp          | scalar | Ambient temperature baseline (driven by TimeOfDay) |
+| TimeOfDay            | scalar | Master time-of-day; drives ambient and `S`      |
+| SunDirection         | vector | Sun direction for solar loading (`L_sun`)       |
+| SolarIntensity       | scalar | `S`, solar-loading strength (0 night, peak day) |
+| CloudCover           | scalar | 0 clear .. 1 overcast; `f_cloud` scales solar   |
+| ThermalMode          | scalar | 0/1 switch for material-authored provider       |
+| ProviderMode         | scalar | 0 stencil, 1 material, 2 zero-touch (or blend)   |
+| Beta                 | scalar | Atmospheric extinction coefficient              |
+| RangeRef             | scalar | Characteristic sensor range `R_ref`             |
+| PathRadiance         | scalar | Ambient/path radiance for the distance blend    |
+| RadianceGain         | scalar | Folded Stefan-Boltzmann gain                    |
+| NETD                 | scalar | Temporal noise amplitude                        |
+| FPNAmount            | scalar | Fixed-pattern noise amplitude                   |
+| BlurRadiusTexels     | scalar | Base MTF blur radius in texels                  |
+| Time                 | scalar | Drives temporal noise                           |
+| AGCMode              | scalar | 0 auto, 1 manual                                |
+| Gain, Level          | scalar | Manual AGC controls                             |
+| PaletteIndex         | scalar | 0 white-hot, 1 black-hot, 2 ironbow, ...        |
+| ClassLUT[]           | vector | Per-class: delta_T, emissivity, solar absorptivity, thermal inertia (amplitude + phase) |
+
+`ClassLUT` is populated from the active scenario profile (section 3.1); the profile
+itself is a data asset selected on the sensor actor, not an MPC scalar. (Exact names
+and ranges finalized when Phase 1 code lands.)
+
+## 10. Proposed plugin layout
+
+```
+Plugins/InfraredSensor/
+  InfraredSensor.uplugin
+  Source/InfraredSensor/...        (any C++: AGC helper, functional tests)
+  Content/
+    MPC_IRSensor
+    M_IRPostProcess                (master post-process material)
+    MF_ApparentTemperature         (provider sampling)
+    MF_RadianceAndRange            (SB law + atmosphere + range falloff)
+    MF_SensorNoise                 (temporal + FPN)
+    MF_AGCAndPalette
+    T_IronbowRamp                  (palette gradient)
+    BP_IRSensor                    (capture actor)
+    WBP_IRDisplay                  (UI widget)
+```
+
+The UE project itself (the `.uproject`, `Config/`, demo map) is created in the
+editor during Phase 1 and committed on that phase's feature branch. This init
+branch carries docs and repo hygiene only.
+
+## 11. Testing approach
+
+Testing for the plugin:
+
+- Math-bearing C++ (AGC reduction, any range/radiance helpers) gets UE Automation
+  unit tests.
+- Material/Blueprint behaviour gets Blueprint functional tests in a small test map
+  (for example: a known stencil scene produces the expected relative ordering of
+  pixel values; changing sensor resolution leaves the thermal reading unchanged).
+- The init (docs-only) commit introduces no testable code, so there is nothing to
+  run yet; the harness is established with the Phase 1 code.
+
+## 12. Decisions log
+
+- **2026-10-11** Temperature provider: both stencil-class (default) and
+  material-authored (override), with a zero-touch fallback. Filter consumes a single
+  normalized apparent-temperature input so providers are swappable.
+- **2026-10-11** Target engine: UE 5.5 or newer (Substrate available).
+- **2026-10-11** Docs live as markdown in the repo under `docs/`.
+- **2026-10-11** Distance effects are range-agnostic: driven by `beta` and `R_ref`,
+  no hardcoded distances, covering short-range poor sensors to long-range good ones.
+- **2026-10-11** Stencil classes are grouped into swappable scenario profiles (forest
+  default, urban/earthquake relief, flood/sea rescue). Classes 4 (warm body) and 5
+  (hotspot/fire) keep stable IDs across profiles; class 0 is the profile's default
+  background, so untagged forest surfaces read as dry/grassy terrain.
+- **2026-10-11** Time of day is modeled by three stateless terms: ambient as master
+  dial, instantaneous solar loading (sun angle via world normal), and an analytic
+  diurnal thermal-lag approximation (per-class phase + amplitude). Fully stateful
+  transient heat simulation (event-driven thermal history) is out of scope.
+- **2026-10-11** Cloud cover is a single scalar `f_cloud = 1 - CloudCover` scaling
+  both solar terms (interpreted as average cloudiness so far in the day), with an
+  optional later split into current versus accumulated cloudiness.
