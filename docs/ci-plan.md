@@ -11,8 +11,9 @@ heavy layer that does.
 
 ## Current scope
 
-Fast, engine-free checks on GitHub-hosted runners, plus local git hooks. The engine
-build-and-test job is deferred until a self-hosted runner is available.
+Fast, engine-free checks on GitHub-hosted runners, plus local git hooks. Engine-backed
+checks (build and tests) run in the Phase 2 `pre-push` hook on the developer machine; a
+self-hosted runner that moves them into CI is deferred until one is available.
 
 ## 1. Fast checks (GitHub-hosted, every pull request)
 
@@ -31,9 +32,14 @@ build-and-test job is deferred until a self-hosted runner is available.
 
 - **`pre-commit`**: `clang-format` check and the LFS guard. Fast; blocks obviously
   broken commits before they are created.
-- **`pre-push`** (optional): compile the editor target and run the automation unit
-  tests via Unreal Engine on the developer machine, catching failures before they
-  reach a pull request. Practical because the engine is installed locally.
+- **`pre-push`**: the main local gate, introduced in Phase 2. Using the locally
+  installed engine it (1) compiles the editor target (the build must succeed), (2) runs
+  the math unit tests, and (3) runs the load-and-assert asset tests that confirm the
+  binary assets are consistent with their committed text values (MPC parameter names,
+  material domain and references, and each scenario DataTable against its source CSV;
+  see `asset-reference.md`). It catches build breaks and binary/text drift before a push
+  reaches a pull request, and is the interim engine-backed gate until a self-hosted
+  runner exists.
 
 ## 3. Branch protection
 
@@ -69,3 +75,6 @@ build-and-test job is deferred until a self-hosted runner is available.
   the self-hosted UE build-and-test job is deferred until a runner is available.
   Rationale: zero cost and fast to stand up, while still gating formatting, LFS
   integrity, and documentation on every pull request.
+- **2026-10-13** The `pre-push` hook (compile the editor target, math unit tests, and
+  load-and-assert asset-consistency tests) lands in Phase 2 and is the interim
+  engine-backed gate; a self-hosted CI runner moves these server-side later.

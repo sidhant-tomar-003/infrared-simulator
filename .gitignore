@@ -81,3 +81,6 @@ local*
 # scenario). Plugin content under Plugins/*/Content is still tracked.
 /Content/*
 !/Content/.gitkeep
+
+# Claude local settings (machine-specific, not shared)
+CLAUDE.local.md
