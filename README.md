@@ -31,6 +31,9 @@ requirements, design, and phase plans.
 - `docs/requirements.md` - scope, functional and non-functional requirements, roadmap, acceptance criteria.
 - `docs/design.md` - architecture, the thermal and sensor model, parameter schema, plugin layout.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes.
+- `docs/ci-plan.md` - CI/CD plan.
+- `docs/asset-reference.md` - as-built configuration of the binary assets.
+- `docs/backlog.md` - candidate future features, not yet scheduled.
 
 ## Target engine
 

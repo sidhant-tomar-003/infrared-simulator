@@ -163,6 +163,10 @@ brief is kept but reframed to be unit-agnostic.
 - Material-authored provider (shared base layer plus thermal-mode switch) and the
   override rules.
 - Zero-touch GBuffer fallback.
+- Scenario profiles and class values as a committed CSV imported into a DataTable
+  (text is the source of truth).
+- Pre-push test gate: build-compiles check, math unit tests, and load-and-assert
+  asset-consistency tests (see `ci-plan.md` and `asset-reference.md`).
 
 ### Phase 3: Radiometry, range, and time of day
 - Stefan-Boltzmann radiance mapping and emissivity.

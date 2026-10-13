@@ -23,7 +23,7 @@ technical companion to `requirements.md`.
                                           UMG widget (upscale to output)
 ```
 
-The sensor is a reusable actor (`BP_IRSensor`) wrapping the capture component. The
+The sensor is a reusable C++ actor (`AInfraredSensor`) wrapping the capture component. The
 filter is a post-process material plus a Material Parameter Collection (MPC). The
 split lets the scene-facing capture and the sensor model evolve independently.
 
@@ -278,43 +278,86 @@ parameter values. No distance constant is baked into the material.
 | ClassLUT[]           | vector | Per-class: delta_T, emissivity, solar absorptivity, thermal inertia (amplitude + phase) |
 
 `ClassLUT` is populated from the active scenario profile (section 3.1); the profile
-itself is a data asset selected on the sensor actor, not an MPC scalar. (Exact names
-and ranges finalized when Phase 1 code lands.)
+itself is a data asset selected on the sensor actor, not an MPC scalar. This table is
+the target schema across all phases; the Phase 1 subset is `Time`, `NETD`,
+`PaletteIndex`, `Gain`, `Level`. The MPC asset only registers parameter names; the
+authoritative runtime values are the C++ actor defaults (see `asset-reference.md`),
+written to the collection each tick.
 
 ## 10. Plugin layout
+
+Present (Phase 1):
 
 ```
 Plugins/InfraredSensor/
   InfraredSensor.uplugin
-  Source/InfraredSensor/...        (any C++: AGC helper, functional tests)
+  Shaders/
+    IRPostProcess.ush              IR math: luminance placeholder, palette, noise
+  Source/InfraredSensor/
+    InfraredSensor.Build.cs
+    Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h
+    Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp,
+              Tests/InfraredSensorMathTests.cpp
   Content/
-    MPC_IRSensor
-    M_IRPostProcess                (master post-process material)
-    MF_ApparentTemperature         (provider sampling)
-    MF_RadianceAndRange            (SB law + atmosphere + range falloff)
-    MF_SensorNoise                 (temporal + FPN)
-    MF_AGCAndPalette
-    T_IronbowRamp                  (palette gradient)
-    BP_IRSensor                    (capture actor)
-    WBP_IRDisplay                  (UI widget)
+    MPC_IRSensor                   parameter collection
+    M_IRPostProcess                post-process material (thin Custom-node wrapper)
+    RT_IRSensor                    render target
+    WBP_IRDisplay                  UI widget
 ```
+
+The capture actor is the C++ `AInfraredSensor`, not a Blueprint.
+
+Planned (later phases, not yet present): per-provider material functions or `.ush`
+modules for apparent temperature, radiance and range, noise, and AGC and palette; a
+palette gradient; and the scenario-profile data assets (CSV-backed DataTables, see
+section 3.1 and section 11).
 
 The UE project (the `.uproject` and `Config/`) lives at the repository root. The
 project-level demo/test map is not tracked; see `phase-1-plan.md` for the rationale.
 
-## 11. Testing approach
+## 11. Data and assets convention
 
-Testing for the plugin:
+UE stores configuration in binary `.uasset` files, which cannot be diffed or reviewed
+as text. To keep the project reviewable and verifiable, the source of truth stays in
+text and binary assets are kept thin and validated by automation tests.
 
-- Math-bearing C++ (AGC reduction, any range/radiance helpers) gets UE Automation
-  unit tests.
-- Material/Blueprint behaviour gets Blueprint functional tests in a small test map
-  (for example: a known stencil scene produces the expected relative ordering of
-  pixel values; changing sensor resolution leaves the thermal reading unchanged).
-- Phase 1 provides the math unit tests; Blueprint/functional tests are a tracked
-  follow-up established in a later commit.
+- Scalars and behaviour live in C++. Actor properties (or a `UDeveloperSettings` /
+  `UDataAsset` with C++ defaults) hold the authoritative values. The Phase 1 runtime
+  parameters follow this: `AInfraredSensor` writes them to `MPC_IRSensor` each tick, so
+  the C++ defaults are authoritative and the MPC asset only registers parameter names.
+- Tables are text-backed. Tabular data (the stencil class thermal/emissivity values and
+  the scenario profiles) is authored as a committed CSV or JSON, reviewed in pull
+  requests, and imported into a UE `DataTable`. The text file is the source of truth;
+  the DataTable `.uasset` is a generated import. A test loads the DataTable and checks
+  its rows against the committed data.
+- Irreducibly visual assets are minimized, documented, and tested. The material graph
+  and the UI widget must be authored in the editor. Their logic is kept in text where
+  possible (the IR math lives in `IRPostProcess.ush`; the material is a thin
+  Custom-node wrapper), their configuration is recorded in `asset-reference.md`, and
+  they are guarded by load-and-assert automation tests (per-asset checks are listed in
+  `asset-reference.md`).
 
-## 12. Decisions log
+All asset-loading tests require the editor, so they run in the engine-backed test lane
+(see `ci-plan.md`), not the engine-free GitHub-hosted checks.
+
+## 12. Testing approach
+
+- Math-bearing C++ (AGC reduction, range/radiance helpers) gets UE Automation unit
+  tests. These need no editor and run in the fast lane.
+- Binary assets are validated by load-and-assert automation tests: load the asset and
+  assert its contents (for example, `MPC_IRSensor` exposes the expected scalar names;
+  `M_IRPostProcess` is Post Process domain and references the MPC; a scenario DataTable
+  matches its source CSV). These need the editor (engine-backed lane); the per-asset
+  checks are listed in `asset-reference.md`.
+- Material and Blueprint behaviour gets Blueprint functional tests in a small,
+  dedicated, committed test map (a known stencil scene produces the expected relative
+  ordering of pixel values; changing sensor resolution leaves the thermal reading
+  unchanged). The Phase 1 demo map is local and untracked, so this functional-test map
+  is a separate, minimal map added when functional tests land.
+- Phase 1 provides the math unit tests; the asset and functional tests are a tracked
+  follow-up.
+
+## 13. Decisions log
 
 - **2026-10-11** Temperature provider: both stencil-class (default) and
   material-authored (override), with a zero-touch fallback. Filter consumes a single
@@ -334,3 +377,11 @@ Testing for the plugin:
 - **2026-10-11** Cloud cover is a single scalar `f_cloud = 1 - CloudCover` scaling
   both solar terms (interpreted as average cloudiness so far in the day), with an
   optional later split into current versus accumulated cloudiness.
+- **2026-10-13** Data and assets: source of truth in text (C++ defaults, or CSV/JSON
+  imported to DataTables); binary assets are kept thin and validated by load-and-assert
+  automation tests. The MPC asset registers parameter names only; authoritative runtime
+  values are the C++ actor defaults.
+- **2026-10-13** Scenario profiles and class thermal/emissivity values are authored as a
+  committed CSV imported into a DataTable; the text file is the source of truth.
+- **2026-10-13** Functional tests use a dedicated committed minimal test map; the
+  Phase 1 demo map remains local and untracked.
