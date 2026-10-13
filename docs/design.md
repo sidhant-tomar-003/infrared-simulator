@@ -27,7 +27,7 @@ The sensor is a reusable actor (`BP_IRSensor`) wrapping the capture component. T
 filter is a post-process material plus a Material Parameter Collection (MPC). The
 split lets the scene-facing capture and the sensor model evolve independently.
 
-## 2. The constraint that shapes everything
+## 2. Post-process access constraint
 
 In UE's deferred renderer, a post-process material can only sample the GBuffer:
 base colour, normal, metallic, roughness, specular, scene depth, and custom
@@ -56,8 +56,8 @@ a dictionary that redefines what the stencil classes mean for a given mission. T
 keeps the same sensor usable across very different environments by swapping one data
 asset instead of re-authoring the model.
 
-Two slots are reserved and keep the same stencil ID across every profile, so the
-targets you care about stay on consistent IDs when you switch scenarios:
+Two slots are reserved and keep the same stencil ID across every profile, so detection
+targets stay on consistent IDs across scenarios:
 
 - **Class 4 = warm body** (wildlife, survivor, person in water).
 - **Class 5 = hotspot / fire** (flame, smoulder, engine, flare).
@@ -281,7 +281,7 @@ parameter values. No distance constant is baked into the material.
 itself is a data asset selected on the sensor actor, not an MPC scalar. (Exact names
 and ranges finalized when Phase 1 code lands.)
 
-## 10. Proposed plugin layout
+## 10. Plugin layout
 
 ```
 Plugins/InfraredSensor/
@@ -299,9 +299,8 @@ Plugins/InfraredSensor/
     WBP_IRDisplay                  (UI widget)
 ```
 
-The UE project itself (the `.uproject`, `Config/`, demo map) is created in the
-editor during Phase 1 and committed on that phase's feature branch. This init
-branch carries docs and repo hygiene only.
+The UE project (the `.uproject` and `Config/`) lives at the repository root. The
+project-level demo/test map is not tracked; see `phase-1-plan.md` for the rationale.
 
 ## 11. Testing approach
 
@@ -312,8 +311,8 @@ Testing for the plugin:
 - Material/Blueprint behaviour gets Blueprint functional tests in a small test map
   (for example: a known stencil scene produces the expected relative ordering of
   pixel values; changing sensor resolution leaves the thermal reading unchanged).
-- The init (docs-only) commit introduces no testable code, so there is nothing to
-  run yet; the harness is established with the Phase 1 code.
+- Phase 1 provides the math unit tests; Blueprint/functional tests are a tracked
+  follow-up established in a later commit.
 
 ## 12. Decisions log
 

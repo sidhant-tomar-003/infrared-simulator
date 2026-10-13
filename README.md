@@ -10,9 +10,9 @@ over a forest for wildfire detection, wildlife spotting, and similar tasks.
 
 ## Core principles
 
-- **Modular.** The sensor is a drop-in plugin. Apply it to any scene without
-  rewriting the scene's materials (a zero-touch default exists), and author more
-  detail only where you want it.
+- **Modular.** The sensor is a drop-in plugin applied to any scene without rewriting
+  the scene's materials (a zero-touch default exists); additional detail is authored
+  only where needed.
 - **Unit-agnostic.** No hardcoded resolutions and no hardcoded distances. Sensor
   resolution and sensor range are both parameters. The same math models a 640x480
   sensor and a 4K one, a sensor that loses fidelity past ten metres and one that is
@@ -25,10 +25,12 @@ over a forest for wildfire detection, wildlife spotting, and similar tasks.
 
 ## Status
 
-Planning. See `docs/` for the agreed requirements and design before any code lands.
+Phase 1 (capture and IR rendering) is implemented. The `docs/` folder holds the
+requirements, design, and phase plans.
 
 - `docs/requirements.md` - scope, functional and non-functional requirements, roadmap, acceptance criteria.
 - `docs/design.md` - architecture, the thermal and sensor model, parameter schema, plugin layout.
+- `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes.
 
 ## Target engine
 
