@@ -180,7 +180,7 @@ brief is kept but reframed to be unit-agnostic.
 ### Phase 6: UAV / scene integration
 - Drone pawn, forest/survey test scene, mission-style camera control.
 
-## 6. Out of scope (for now)
+## 6. Out of scope
 
 - Full per-band Planck integration and radiometric calibration to a specific real
   sensor. A broadband approximation is used instead.

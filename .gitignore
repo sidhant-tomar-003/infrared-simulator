@@ -76,3 +76,8 @@ DerivedDataCache/*
 
 # Local files
 local*
+# Project-level demo/test content is not tracked yet. A demo map is added in a later
+# phase so it can exercise the full feature set (e.g. the drone-over-forest survey
+# scenario). Plugin content under Plugins/*/Content is still tracked.
+/Content/*
+!/Content/.gitkeep

@@ -1,0 +1,46 @@
+// IRPostProcess.ush
+// Phase 1 IR post-process math. The signal is a placeholder (scene luminance treated
+// as pseudo-apparent-temperature); real temperature providers arrive in Phase 2.
+// All spatial work is in texel/UV units, so the look is independent of output resolution.
+
+#pragma once
+
+// Hash of a 2D coordinate -> [0,1). Cheap per-detector pseudo-random value.
+float IR_Hash21(float2 P)
+{
+	P = frac(P * float2(123.34f, 345.45f));
+	P += dot(P, P + 34.345f);
+	return frac(P.x * P.y);
+}
+
+float IR_Luminance(float3 C)
+{
+	return dot(C, float3(0.299f, 0.587f, 0.114f));
+}
+
+// Returns a grayscale thermal color.
+//   SceneColor    : captured scene color (RGB)
+//   SceneUV       : viewport UV in [0,1]
+//   RTSize        : render target size in pixels (sensor resolution)
+//   Time          : seconds, drives temporal noise
+//   NETD          : temporal noise amplitude
+//   PaletteIndex  : 0 = white-hot, else black-hot
+//   Gain, Level   : basic grading controls
+float3 IRProcess(float3 SceneColor, float2 SceneUV, float2 RTSize, float Time, float NETD, float PaletteIndex, float Gain, float Level)
+{
+	// Phase 1 placeholder apparent temperature.
+	float Apparent = IR_Luminance(SceneColor);
+
+	// Basic grading.
+	float V = saturate((Apparent - Level) * Gain);
+
+	// Per-detector temporal noise. The detector grid is defined in sensor pixels, so a
+	// given detector gets one noise sample regardless of the display resolution.
+	float2 Detector = floor(SceneUV * RTSize);
+	float N = IR_Hash21(Detector + float2(Time, Time * 1.37f)) * 2.0f - 1.0f;
+	V = saturate(V + N * NETD);
+
+	// Palette select, branchless.
+	float Out = lerp(V, 1.0f - V, step(0.5f, PaletteIndex));
+	return float3(Out, Out, Out);
+}
