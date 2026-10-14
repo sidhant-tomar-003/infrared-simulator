@@ -1,0 +1,87 @@
+name: CI
+
+# Fast, engine-free checks. The engine-backed build and tests run in the Phase 2
+# pre-push hook (and later on a self-hosted runner); see docs/ci-plan.md.
+#
+# Tool versions are pinned so results are reproducible and a new upstream release cannot
+# change a verdict without a deliberate bump: clang-format because its output is
+# version-sensitive, and the linters because their rule sets evolve between releases.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# No job pulls LFS objects: checkout uses lfs:false and this skips any smudge besides.
+env:
+  GIT_LFS_SKIP_SMUDGE: "1"
+  CLANG_FORMAT_VERSION: "19.1.7"
+
+jobs:
+  clang-format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install clang-format
+        run: pip install "clang-format==${CLANG_FORMAT_VERSION}"
+      - name: Check C++ formatting
+        run: bash scripts/ci/clang_format_check.sh --all
+
+  editorconfig:
+    name: editorconfig
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run editorconfig-checker
+        run: npx --yes editorconfig-checker@7.0.0
+
+  lfs-integrity:
+    name: lfs-integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - name: Check LFS integrity
+        run: bash scripts/ci/check_lfs_integrity.sh
+
+  markdownlint:
+    name: markdownlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run markdownlint
+        run: npx --yes markdownlint-cli2@0.23.3
+
+  conventional-commit:
+    name: conventional-commit
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - name: Check pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bash scripts/ci/check_conventional_commit.sh "$PR_TITLE"

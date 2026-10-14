@@ -1,0 +1,62 @@
+# clang-format configuration aligned with Epic Games' C++ coding standard.
+#
+# Indentation is tabs; braces are Allman (on their own line). ColumnLimit is 0 so the
+# tool does not reflow lines by width: Epic's standard sets no hard column limit, and a
+# width-based reflow would rewrite existing, conforming code. Verified to produce zero
+# diff against the Phase 1 sources with clang-format 19.1.7 (the pinned CI version; see
+# docs/standards.md).
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: Cpp11
+
+# Indentation: tabs, width 4. Tabs are used for indentation and for continuation
+# lines (Epic style); pure alignment within a line still uses spaces.
+UseTab: ForContinuationAndIndentation
+TabWidth: 4
+IndentWidth: 4
+AccessModifierOffset: -4
+NamespaceIndentation: None
+IndentCaseLabels: true
+
+# Braces on their own line (Allman).
+BreakBeforeBraces: Allman
+
+# No width-based reflow.
+ColumnLimit: 0
+
+# Keep statements and blocks expanded.
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortBlocksOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+
+# Pointers and references bind to the type (int32* Ptr, FThing& Ref).
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+
+# Spacing.
+SpaceBeforeParens: ControlStatements
+Cpp11BracedListStyle: false
+SpacesInAngles: false
+
+# Do not re-pack or re-align argument lists; leave author layout intact.
+AlignAfterOpenBracket: DontAlign
+BinPackArguments: true
+BinPackParameters: true
+AllowAllParametersOfDeclarationOnNextLine: true
+AllowAllArgumentsOnNextLine: true
+
+# Includes: leave ordering to the author (Epic groups includes deliberately).
+SortIncludes: false
+
+# Comments.
+ReflowComments: false
+AlignTrailingComments: true
+
+# Constructor initializer lists.
+BreakConstructorInitializers: BeforeComma
+ConstructorInitializerAllOnOneLineOrOnePerLine: false

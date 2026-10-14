@@ -148,6 +148,7 @@ Phases are ordered so each one produces something runnable. The original Phase 1
 brief is kept but reframed to be unit-agnostic.
 
 ### Phase 1: Capture and IR rendering
+
 1. `SceneCaptureComponent2D` setup rendering to a render-target asset at a
    configurable resolution (default 640x480).
 2. FOV/zoom control via `FOV = base_FOV / zoom_factor`, parameterized range.
@@ -159,6 +160,7 @@ brief is kept but reframed to be unit-agnostic.
    a selectable filter.
 
 ### Phase 2: Temperature providers
+
 - Stencil-class provider and its lookup table, with a documented class convention.
 - Material-authored provider (shared base layer plus thermal-mode switch) and the
   override rules.
@@ -169,6 +171,7 @@ brief is kept but reframed to be unit-agnostic.
   asset-consistency tests (see `ci-plan.md` and `asset-reference.md`).
 
 ### Phase 3: Radiometry, range, and time of day
+
 - Stefan-Boltzmann radiance mapping and emissivity.
 - Atmospheric attenuation and range-driven fidelity falloff (contrast, noise, blur)
   against sensor range parameters.
@@ -176,12 +179,15 @@ brief is kept but reframed to be unit-agnostic.
   a single time-of-day control driving ambient and solar intensity.
 
 ### Phase 4: Sensor realism
+
 - Fixed-pattern noise, dead/hot pixels, vignetting, AGC, additional palettes.
 
 ### Phase 5: Performance and platform pass
+
 - Capture-cost reduction, scalability, profiling toward the 60 fps target.
 
 ### Phase 6: UAV / scene integration
+
 - Drone pawn, forest/survey test scene, mission-style camera control.
 
 ## 6. Out of scope

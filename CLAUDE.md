@@ -14,6 +14,7 @@ are authoritative; read them before changing anything.
 - `docs/design.md` - architecture, thermal/sensor model, MPC schema, plugin layout.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes.
 - `docs/ci-plan.md` - CI/CD plan.
+- `docs/standards.md` - coding, commit, LFS, and CI conventions with the per-check reference.
 - `docs/asset-reference.md` - as-built configuration of the binary assets.
 
 ## Layout

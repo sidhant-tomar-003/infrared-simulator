@@ -1,0 +1,12 @@
+{
+  "Exclude": [
+    "\\.uasset$",
+    "\\.umap$",
+    "\\.upk$",
+    "\\.udk$",
+    "^Binaries/",
+    "^Intermediate/",
+    "Plugins/.*/Binaries/",
+    "Plugins/.*/Intermediate/"
+  ]
+}

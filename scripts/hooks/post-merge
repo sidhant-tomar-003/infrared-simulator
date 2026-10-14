@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#
+# post-merge: Git LFS passthrough (see post-checkout for why this exists).
+set -euo pipefail
+if command -v git-lfs >/dev/null 2>&1; then
+  git lfs post-merge "$@"
+else
+  echo "[post-merge] git-lfs not found; skipping LFS step." >&2
+fi
