@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#
+# post-checkout: Git LFS passthrough.
+#
+# core.hooksPath (set to scripts/hooks) replaces .git/hooks wholesale, so the stock LFS
+# hooks written by `git lfs install` no longer run. This re-delegation keeps LFS checkouts
+# intact. If git-lfs is absent the step is skipped with a notice.
+set -euo pipefail
+if command -v git-lfs >/dev/null 2>&1; then
+  git lfs post-checkout "$@"
+else
+  echo "[post-checkout] git-lfs not found; skipping LFS smudge." >&2
+fi

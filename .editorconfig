@@ -1,0 +1,20 @@
+# EditorConfig: https://editorconfig.org
+#
+# Scope is deliberately narrow: character set, line endings, final newline, and trailing
+# whitespace. editorconfig-checker enforces these in CI. Indentation style is not declared
+# here. clang-format is the sole authority on C++ layout (tabs, per Epic's standard), and a
+# declared indent_style would make editorconfig-checker contend with the tab-indentation
+# plus space-alignment that Epic and Doxygen comment blocks use. Indentation conventions
+# are recorded in docs/standards.md.
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Trailing whitespace in Markdown can denote a hard line break.
+[*.md]
+trim_trailing_whitespace = false

@@ -1,0 +1,26 @@
+# markdownlint-cli2 configuration (https://github.com/DavidAnson/markdownlint-cli2).
+# Rules disabled below are relaxed deliberately; the rationale is in docs/standards.md.
+
+config:
+  default: true
+  # Line length: docs wrap prose by hand and carry long command lines; no hard limit.
+  MD013: false
+  # Inline HTML: the pull request template uses HTML comments and checkboxes.
+  MD033: false
+  # First line need not be a top-level heading (the PR template leads with a comment).
+  MD041: false
+  # Fenced code language: not required (some blocks are shell transcripts / paths).
+  MD040: false
+  # Duplicate headings allowed when they live under different parent sections.
+  MD024:
+    siblings_only: true
+  # Table pipe alignment is cosmetic; do not require pixel-aligned pipes.
+  MD060: false
+
+globs:
+  - "**/*.md"
+
+ignores:
+  - "node_modules"
+  - "**/Binaries/**"
+  - "**/Intermediate/**"

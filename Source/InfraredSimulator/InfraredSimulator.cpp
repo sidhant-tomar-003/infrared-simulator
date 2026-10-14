@@ -3,4 +3,4 @@
 #include "InfraredSimulator.h"
 #include "Modules/ModuleManager.h"
 
-IMPLEMENT_PRIMARY_GAME_MODULE( FDefaultGameModuleImpl, InfraredSimulator, "InfraredSimulator" );
+IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, InfraredSimulator, "InfraredSimulator");
