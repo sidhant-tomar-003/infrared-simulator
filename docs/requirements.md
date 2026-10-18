@@ -48,7 +48,11 @@ value is produced is pluggable. Two providers are required:
   default background class used for untagged (stencil 0) surfaces. The warm-body and
   hotspot/fire classes keep stable stencil IDs across all profiles so detection
   targets stay consistent. Profiles are swappable at runtime and adding a scenario
-  means adding a profile asset, not changing the material.
+  means adding a profile asset, not changing the material. Phase 2 authors only the
+  forest / wildland profile; the urban/earthquake and flood/sea-rescue profiles remain
+  required but are deferred until after the radiometry and time-of-day phase, when the
+  class values can be tuned against real parameters and test maps. The data path is
+  profile-generic, so adding them is a data task, not a rework.
 - **FR-6 (zero-touch fallback).** When no stencil tagging or profile is in use and a
   surface has no authored temperature, derive a coarse apparent temperature from the
   GBuffer so the filter still produces output on an untouched scene. Lowest fidelity.
@@ -165,8 +169,9 @@ brief is kept but reframed to be unit-agnostic.
 - Material-authored provider (shared base layer plus thermal-mode switch) and the
   override rules.
 - Zero-touch GBuffer fallback.
-- Scenario profiles and class values as a committed CSV imported into a DataTable
-  (text is the source of truth).
+- The forest / wildland scenario profile and its class values as a committed CSV
+  imported into a DataTable (text is the source of truth). The data path is
+  profile-generic; additional profiles are deferred (see FR-5a).
 - Pre-push test gate: build-compiles check, math unit tests, and load-and-assert
   asset-consistency tests (see `ci-plan.md` and `asset-reference.md`).
 

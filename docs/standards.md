@@ -227,5 +227,12 @@ at the marked seam:
 3. run the load-and-assert asset-consistency tests (binary assets against their committed
    text values).
 
+The three steps live in a shared `scripts/ci/engine_gate.sh`, invoked by the `pre-push`
+hook at its marked seam (the same shared-script pattern as the engine-free checks). The
+engine location is machine-local and is not committed: the script sources a git-ignored
+`.env` at the repository root for `UE_ROOT` (falling back to an exported `UE_ROOT`
+environment variable), and a committed `.env.example` documents the expected keys. The
+same `.env` can hold `CLANG_FORMAT`, so local paths live in one place.
+
 A self-hosted GitHub Actions runner with UE 5.5 moves these server-side later, reported as
 a required status check. See `ci-plan.md` sections 2 and 4.

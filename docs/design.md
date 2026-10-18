@@ -108,7 +108,9 @@ Profiles are implemented as data assets (a `DataTable` of class rows, or a prese
 MPC vector-array values). The active profile is selected on the sensor actor and
 populates the `ClassLUT` the material samples, so switching mission type is a
 runtime data swap with no material changes. Values above are starting points and are
-tuned per profile. Adding a new scenario is adding a new profile asset.
+tuned per profile. Adding a new scenario is adding a new profile asset. Phase 2 authors only the forest /
+wildland profile; the remaining profiles are deferred (section 3.5, `requirements.md`
+FR-5a).
 
 ### 3.2 Material-authored provider (override)
 
@@ -178,6 +180,45 @@ terms. What this deliberately does not model is event-driven thermal history (a
 surface shaded by a passing cloud an hour ago, an engine cooling after shutoff, heat
 diffusing from a just-ignited fire); that needs a stateful transient simulation and
 is out of scope (see requirements section 6).
+
+### 3.5 Phase 2 scope and transport (implementation delta)
+
+Phase 2 implements the provider layer and the test gate: the stencil-class provider
+(default), the material-authored override, and the zero-touch fallback, with one
+authored scenario profile. The concrete choices for this phase, recorded so later
+phases build against them:
+
+- **Scope: one profile.** Only the forest / wildland profile is authored and shipped in
+  Phase 2. The data path stays profile-generic (a selectable `DataTable`, not hardcoded
+  values), so the urban/earthquake and flood/sea-rescue profiles are a later data
+  addition, not a rework. See `requirements.md` FR-5a for the deferral.
+- **Provider selection.** `ProviderMode` (MPC scalar) selects the base path: `0`
+  stencil, `1` material-authored, `2` zero-touch. Phase 2 uses a hard switch, not a
+  blend. Where a surface authors its own temperature (section 3.2), that value overrides
+  the stencil-class result; the override is resolved in the post-process, not by
+  switching `ProviderMode`.
+- **Class lookup transport.** The per-class table is transported to the post-process as
+  a small runtime lookup texture rather than an MPC vector array (section 3.1 allowed
+  either). `AInfraredSensor` reads the active profile `DataTable` and writes an `N x 1`
+  `RGBA16f` texture: `R = DeltaTFromAmbient`, `G = Emissivity`, with `B` and `A` reserved
+  for the Phase 3 solar-absorptivity and thermal-inertia terms. The post-process samples
+  it at `(CustomStencil + 0.5) / NumClasses`. The texture and its companion `NumClasses`
+  are set on a per-capture Material Instance Dynamic, because a Material Parameter
+  Collection holds scalars and vectors but not textures; the scalar control dials stay on
+  the MPC (FR-17). The texture is created at runtime and is not a committed asset.
+- **Row schema.** The profile is a `DataTable` of `FIRScenarioClassRow`
+  (`Stencil : int32`, `ClassName : FName`, `DeltaTFromAmbient : float`,
+  `Emissivity : float`). The Phase 3 solar/inertia fields are added to the row struct
+  when those terms land, which re-imports the CSV and extends the load-and-assert test.
+- **Custom stencil.** The stencil provider reads Custom Stencil, so the custom
+  depth-stencil pass with stencil is enabled in `Config/DefaultEngine.ini`
+  (`r.CustomDepth=3`). Untagged surfaces read Custom Stencil `0`, the profile's default
+  background class, so an untagged scene still reads as sensible terrain.
+- **Interim display mapping.** Radiance (Stefan-Boltzmann) and the emissivity-weighted
+  mapping are Phase 3. In Phase 2 the apparent temperature `T = AmbientTemp + DeltaT`
+  feeds the existing grade/AGC path (Gain, Level) as a provisional linear stand-in for
+  radiance. `Emissivity` is authored and carried in the lookup texture in Phase 2 but is
+  not consumed until the Phase 3 radiance stage.
 
 ## 4. Radiometry and range model
 
@@ -280,7 +321,9 @@ parameter values. No distance constant is baked into the material.
 `ClassLUT` is populated from the active scenario profile (section 3.1); the profile
 itself is a data asset selected on the sensor actor, not an MPC scalar. This table is
 the target schema across all phases; the Phase 1 subset is `Time`, `NETD`,
-`PaletteIndex`, `Gain`, `Level`. The MPC asset only registers parameter names; the
+`PaletteIndex`, `Gain`, `Level`. Phase 2 adds `ProviderMode` and `AmbientTemp` as live scalars, and
+transports `ClassLUT` as a runtime lookup texture on a per-capture material instance
+rather than as MPC entries (section 3.5). The MPC asset only registers parameter names; the
 authoritative runtime values are the C++ actor defaults (see `asset-reference.md`),
 written to the collection each tick.
 
@@ -311,6 +354,13 @@ Planned (later phases, not yet present): per-provider material functions or `.us
 modules for apparent temperature, radiance and range, noise, and AGC and palette; a
 palette gradient; and the scenario-profile data assets (CSV-backed DataTables, see
 section 3.1 and section 11).
+
+Landing in Phase 2: the stencil provider path in `IRPostProcess.ush`, the forest
+scenario profile as a CSV-backed `DataTable`
+(`Plugins/InfraredSensor/Content/Scenarios/DT_Scenario_Forest`, source
+`Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`), the material-authored shared
+base layer, and the runtime class lookup texture (section 3.5). Only the forest profile
+is authored this phase.
 
 The UE project (the `.uproject` and `Config/`) lives at the repository root. The
 project-level demo/test map is not tracked; see `phase-1-plan.md` for the rationale.
@@ -385,3 +435,24 @@ All asset-loading tests require the editor, so they run in the engine-backed tes
   committed CSV imported into a DataTable; the text file is the source of truth.
 - **2026-10-13** Functional tests use a dedicated committed minimal test map; the
   Phase 1 demo map remains local and untracked.
+- **2026-10-18** Phase 2 ships the forest / wildland profile only; the data path stays
+  profile-generic (a selectable `DataTable`), so urban/earthquake and flood/sea-rescue
+  are a deferred data addition tuned after the physics phase (see `requirements.md`
+  FR-5a).
+- **2026-10-18** The per-class lookup is transported as a runtime `N x 1` `RGBA16f`
+  texture on a per-capture Material Instance Dynamic (`R` delta-T, `G` emissivity, `B`/`A`
+  reserved for Phase 3), not an MPC vector array. Rationale: it scales to any class count,
+  keeps the MPC schema small, and a Material Parameter Collection cannot hold a texture.
+  The texture is runtime-generated and not committed.
+- **2026-10-18** Scenario rows use `FIRScenarioClassRow` (`Stencil`, `ClassName`,
+  `DeltaTFromAmbient`, `Emissivity`). The Phase 3 solar and thermal-inertia fields are
+  added when those terms land, accepting one CSV re-import and test extension then rather
+  than committing unused columns now.
+- **2026-10-18** `ProviderMode` is a hard switch (0 stencil, 1 material, 2 zero-touch) in
+  Phase 2; material-authored surfaces override the stencil result in the post-process.
+  Blending modes are deferred.
+- **2026-10-18** The custom depth-stencil pass with stencil is enabled project-wide in
+  `Config/DefaultEngine.ini` (`r.CustomDepth=3`) for the stencil provider.
+- **2026-10-18** The engine-backed pre-push gate takes the engine location from a
+  git-ignored `.env` (`UE_ROOT`) sourced by `scripts/ci/engine_gate.sh`, with a committed
+  `.env.example`; concrete machine paths stay out of version control (see `standards.md`).

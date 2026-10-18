@@ -123,3 +123,10 @@ required set in Phase 2, when a self-hosted runner exists.
   left to clang-format); Unreal type-prefix naming is enforced by UHT (reflected types)
   and review, documented in `standards.md`. The ReSharper/Rider `cpp_naming_rule.*`
   editorconfig keys are not committed: they are inert under Visual Studio.
+- **2026-10-18** The Phase 2 engine-backed gate is implemented as a shared
+  `scripts/ci/engine_gate.sh` invoked by the `pre-push` hook at its marked seam, taking
+  the engine location from a git-ignored `.env` (`UE_ROOT`) with a committed
+  `.env.example`. See `standards.md`.
+- **2026-10-18** Phase 2 ships the forest profile only; the load-and-assert asset tests
+  cover `MPC_IRSensor` (adding `ProviderMode`, `AmbientTemp`), `M_IRPostProcess`, and
+  `DT_Scenario_Forest` against its source CSV.
