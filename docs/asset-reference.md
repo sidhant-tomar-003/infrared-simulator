@@ -48,6 +48,64 @@ Per-instance references, set when the actor is placed: Post Process Material =
 `M_IRPostProcess`, Parameter Collection = `MPC_IRSensor`, Render Target = `RT_IRSensor`.
 Capture Source = Final Color (LDR). These are instance properties on the placed actor.
 
+## Phase 2 assets (planned / as they land)
+
+These assets land in Phase 2. Values authoritative in C++ or in committed text are marked;
+the binary asset is the thin, validated import. See `design.md` sections 3.5 and 11.
+
+### DT_Scenario_Forest (DataTable)
+
+- Row struct: `FIRScenarioClassRow` (`Stencil : int32`, `ClassName : FName`,
+  `DeltaTFromAmbient : float`, `Emissivity : float`). The editor row-struct picker lists this as `IRScenarioClassRow`
+  (Unreal strips the leading `F` prefix); it is the same type.
+- Source of truth: the committed CSV
+  `Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`. The `.uasset` is a generated
+  import; a load-and-assert test parses the CSV and asserts the DataTable rows match it.
+- Rows are the forest / wildland classes (stencil 0 to 6) from `design.md` section 3.1,
+  with class 0 the default background, class 4 warm body, class 5 hotspot / fire.
+- Only the forest profile is authored in Phase 2.
+
+### MPC_IRSensor (additions)
+
+- New scalar parameters registered this phase: `ProviderMode` (0 stencil, 1 material,
+  2 zero-touch), `AmbientTemp`, and the interim `ThermalSpan`. Authoritative values are the `AInfraredSensor` C++
+  defaults, written to the collection each tick, as with the Phase 1 scalars:
+  `ProviderMode = 0` (Stencil), `AmbientTemp = 15.0`, `ThermalSpan = 60.0`. The stored asset
+  defaults mirror these but are not authoritative.
+
+### Runtime class lookup texture (not committed)
+
+- An `N x 1` `RGBA16f` texture created at runtime by `AInfraredSensor` from the active
+  profile DataTable (`R` delta-T, `G` emissivity, `B`/`A` reserved). Set, with its
+  companion `NumClasses` scalar, on a per-capture Material Instance Dynamic of
+  `M_IRPostProcess`. Not a committed asset; no LFS entry.
+
+### M_IRPostProcess (changes)
+
+- Gains a Custom Stencil `SceneTexture` input, a class-lookup `Texture Object` parameter
+  with sampler, and `ProviderMode` / `AmbientTemp` / `ThermalSpan` (from the MPC) and `NumClasses` (from
+  the material instance) inputs. The `NumClasses` material default is `0`, so the material
+  falls back to luminance when no sensor actor drives it. All added IR
+  math stays in `IRPostProcess.ush`; the graph remains a thin wrapper.
+
+### Material-authored base layer (new asset)
+
+- A shared material layer / function carrying the `ThermalMode` branch (section 3.2):
+  when `ThermalMode` is on, an opted-in material goes unlit and writes its authored
+  temperature to emissive; otherwise it renders normally. Recorded here as it is authored.
+
+### Config/DefaultEngine.ini (custom stencil)
+
+- `r.CustomDepth=3` (custom depth-stencil pass with stencil) under
+  `[/Script/Engine.RendererSettings]`, required by the stencil provider. Committed text.
+
+### Load-and-assert checks (Phase 2 additions)
+
+- `DT_Scenario_Forest`: loads; row struct is `FIRScenarioClassRow`; rows equal
+  `ScenarioForest.csv`.
+- `MPC_IRSensor`: additionally exposes `ProviderMode`, `AmbientTemp`, and `ThermalSpan`.
+- `M_IRPostProcess`: still Post Process domain; references `MPC_IRSensor`; compiles.
+
 ## Validation tests and setup (the irreducibly-visual guard)
 
 Because these assets are binary, they are guarded by load-and-assert automation tests

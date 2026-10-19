@@ -1,7 +1,8 @@
 // IRPostProcess.ush
-// Phase 1 IR post-process math. The signal is a placeholder (scene luminance treated
-// as pseudo-apparent-temperature); real temperature providers arrive in Phase 2.
-// All spatial work is in texel/UV units, so the look is independent of output resolution.
+// IR post-process math. Phase 2 adds the stencil-class temperature provider; the material-
+// authored and zero-touch providers, and the Stefan-Boltzmann radiance stage, arrive in
+// later steps. All spatial work is in texel/UV units, so the look is independent of output
+// resolution.
 
 #pragma once
 
@@ -19,23 +20,48 @@ float IR_Luminance(float3 C)
 }
 
 // Returns a grayscale thermal color.
-//   SceneColor    : captured scene color (RGB)
-//   SceneUV       : viewport UV in [0,1]
-//   RTSize        : render target size in pixels (sensor resolution)
-//   Time          : seconds, drives temporal noise
-//   NETD          : temporal noise amplitude
-//   PaletteIndex  : 0 = white-hot, else black-hot
-//   Gain, Level   : basic grading controls
-float3 IRProcess(float3 SceneColor, float2 SceneUV, float2 RTSize, float Time, float NETD, float PaletteIndex, float Gain, float Level)
+//   SceneColor        : captured scene color (RGB)
+//   SceneUV           : viewport UV in [0,1]
+//   RTSize            : render target size in pixels (sensor resolution)
+//   Time              : seconds, drives temporal noise
+//   NETD              : temporal noise amplitude
+//   PaletteIndex      : 0 = white-hot, else black-hot
+//   Gain, Level       : basic grading controls
+//   ProviderMode      : 0 = stencil class, 1 = material-authored, 2 = zero-touch
+//   AmbientTemp       : ambient baseline in degrees; class temperatures are relative to it
+//   ThermalSpan       : interim display span in degrees (ambient mid-gray, +/- span/2 fills range)
+//   Stencil           : Custom Stencil class at this pixel
+//   ClassLUT, Sampler : per-class lookup (R = delta-T, G = emissivity) indexed by stencil
+//   NumClasses        : lookup width; 0 means no profile is bound
+float3 IRProcess(float3 SceneColor, float2 SceneUV, float2 RTSize, float Time, float NETD, float PaletteIndex, float Gain, float Level, float ProviderMode, float AmbientTemp, float ThermalSpan, float Stencil, Texture2D ClassLUT, SamplerState ClassLUTSampler, float NumClasses)
 {
-	// Phase 1 placeholder apparent temperature.
-	float Apparent = IR_Luminance(SceneColor);
+	// Base normalized signal in [0,1].
+	float V;
+
+	// Stencil-class provider. Falls back to scene luminance when no profile is bound
+	// (NumClasses < 1) or another provider is selected; the material-authored and zero-touch
+	// providers replace that fallback in later steps.
+	if (ProviderMode < 0.5f && NumClasses >= 1.0f)
+	{
+		float LookupU = (Stencil + 0.5f) / NumClasses;
+		float4 Class = ClassLUT.SampleLevel(ClassLUTSampler, float2(LookupU, 0.5f), 0);
+		float DeltaT = Class.r;
+		float Apparent = AmbientTemp + DeltaT;
+
+		// Interim mapping: ambient reads mid-gray, +/- ThermalSpan/2 fills the range. This is a
+		// provisional linear stand-in for the Phase 3 radiance stage.
+		V = saturate(0.5f + (Apparent - AmbientTemp) / max(ThermalSpan, 0.0001f));
+	}
+	else
+	{
+		V = IR_Luminance(SceneColor);
+	}
 
 	// Basic grading.
-	float V = saturate((Apparent - Level) * Gain);
+	V = saturate((V - Level) * Gain);
 
-	// Per-detector temporal noise. The detector grid is defined in sensor pixels, so a
-	// given detector gets one noise sample regardless of the display resolution.
+	// Per-detector temporal noise. The detector grid is defined in sensor pixels, so a given
+	// detector gets one noise sample regardless of the display resolution.
 	float2 Detector = floor(SceneUV * RTSize);
 	float N = IR_Hash21(Detector + float2(Time, Time * 1.37f)) * 2.0f - 1.0f;
 	V = saturate(V + N * NETD);
