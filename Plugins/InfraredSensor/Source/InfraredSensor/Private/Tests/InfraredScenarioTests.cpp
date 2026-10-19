@@ -33,7 +33,7 @@ bool FIRScenarioBuildLUTTest::RunTest(const FString& Parameters)
 	// Gaps (stencils 2 and 3) fall back to the stencil-0 background row.
 	TestEqual(TEXT("gap index 2 uses background delta-T"), Lut[2].X, 6.0f);
 	TestEqual(TEXT("gap index 3 uses background emissivity"), Lut[3].Y, 0.92f);
-	// The B and A channels are reserved and zero in Phase 2.
+	// The B and A channels are reserved and zero until the time-of-day terms.
 	TestEqual(TEXT("reserved B channel is zero"), Lut[5].Z, 0.0f);
 	return true;
 }

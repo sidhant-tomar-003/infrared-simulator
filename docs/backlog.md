@@ -1,18 +1,55 @@
 # Backlog / future ideas
 
-Candidate features that are not yet scheduled into a phase.
+Candidate features that are not scheduled into a phase. Scheduled work is in
+`requirements.md` section 5.
 
-## Deterministic image-based regression tests
+## Image-based regression tests against baselines
 
-Capture a sensor screenshot of a fixed, known scene and assert on the output: pixel
-counts or values in defined regions, histogram checks, or expected hot-pixel locations.
-This gives deterministic end-to-end validation of the full pipeline (capture, provider,
-radiometry, palette), beyond the unit tests and the load-and-assert asset tests.
+Capture sensor frames of a fixed, committed scene and compare them with stored baselines:
+pixel values in defined regions, histogram checks, or expected hot-pixel locations. This
+extends the determinism test (rendering the same frame twice gives identical output, Phase
+5) to detection of unintended changes across commits.
 
 Requirements to make it reliable:
 
-- A fixed, committed test scene and a stable, scripted camera pose.
-- A tolerance model for GPU and driver variation across hardware, so the assertions are
-  robust rather than exact-match.
-- Baseline images (or baseline statistics) stored for comparison, versioned with care
-  given their size.
+- A fixed, committed test scene and a scripted camera sequence (the recording path provides
+  both).
+- A tolerance model for GPU and driver variation, so assertions are robust rather than
+  exact-match.
+- Baseline images or baseline statistics stored for comparison, versioned with care given
+  their size.
+
+## Movie Render Queue adapter
+
+Add the stage 1 signal material to Movie Render Queue's additional post-process materials,
+for side-by-side beauty and thermal renders from a cinematic camera. Not used for sensor
+output, because the camera path diverges from the capture path, custom passes must be EXR,
+and sample accumulation alters the simulated noise statistics (`design.md` section 6.6).
+
+## Dual-appearance authored materials
+
+A shading-model switch so a material-authored surface renders normally in the beauty view
+and thermally in the sensor capture, combined with toggling `ThermalMode` around each
+capture (`design.md` section 3.3).
+
+## Shadow-aware solar loading
+
+Sample a sun-exposure mask from the engine's lit result so occluded sun-facing surfaces do
+not heat (`design.md` section 3.5). Requires lighting and shadows in the capture, which the
+trimmed capture disables.
+
+## On-screen display
+
+A camera-style overlay on the display output: palette name, zoom, gain and level, and a
+temperature scale bar.
+
+## Live encoding and streaming
+
+Encode the display output in real time (for example with a hardware encoder) or stream
+frames over a network interface (for example to robotics middleware) instead of writing
+image sequences.
+
+## Recording in packaged builds
+
+Run render mode and the disk sink outside the editor, which needs settings and encoder
+discovery that do not depend on editor-only configuration.

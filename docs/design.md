@@ -1,459 +1,843 @@
 # Design
 
-This document describes the architecture and the thermal/sensor model. It is the
-technical companion to `requirements.md`.
+This document describes the architecture and the thermal and sensor model. It is the
+technical companion to `requirements.md`; requirement IDs (FR-n, NFR-n) refer to that
+document. Each section states its status: **Built** (implemented and verified in the named
+phase) or **Planned** (scheduled for the named phase in `requirements.md` section 5).
 
-## 1. High-level architecture
+## 1. Architecture
+
+### 1.1 Pipeline
 
 ```
-  Scene  ->  SceneCaptureComponent2D  ->  Render Target (sensor resolution)
-                      |                           |
-             temperature provider        IR post-process material
-             (stencil / material /                |
-              zero-touch)                 +--------------------------+
-                                          | 1. apparent temperature  |
-                                          | 2. radiance (SB law)     |
-                                          | 3. range / atmosphere    |
-                                          | 4. MTF blur              |
-                                          | 5. noise (temporal+FPN)  |
-                                          | 6. AGC                   |
-                                          | 7. palette               |
-                                          +--------------------------+
-                                                     |
-                                          UMG widget (upscale to output)
+Driver            live pawn and input | Level Sequence (authored, or recorded with Take Recorder)
+                       |
+Simulation clock  realtime | fixed-step  ->  simulation time, per-sensor frame index   (section 5)
+                       |
+World             AIRThermalEnvironment: ambient, scenario profile, time of day, sun,
+                  cloud, thermal mode -> MPC_IRWorld + shared class lookup texture     (section 7)
+                       |
+Stage 1 (signal)  per sensor: SceneCapture2D (trimmed, fixed exposure) rendering at
+                  detector resolution x k; M_IRSignal replaces the tonemapper
+                  -> RT_Signal: delta-T, class ID, range, emissivity                  (section 3)
+                       |
+Stage 2 (sensor)  per sensor, at detector resolution: detector integration, optics,
+                  response, noise, gain control, palette (DrawMaterialToRenderTarget)
+                  -> RT_Radiometric (Kelvin, 32-bit float) and RT_Display (8-bit)     (section 4)
+                       |
+Sinks             display widget | disk (PNG, EXR, CSV, manifest) | future adapters   (section 6)
 ```
 
-The sensor is a reusable C++ actor (`AInfraredSensor`) wrapping the capture component. The
-filter is a post-process material plus a Material Parameter Collection (MPC). The
-split lets the scene-facing capture and the sensor model evolve independently.
+Each sensor owns its stage 1 and stage 2 resources; the world layer is shared by all
+sensors (FR-4). Stage 1 depends on the scene. Stage 2 depends only on the stage 1 output,
+the sensor parameters, and the clock, so sensor effects are testable without a scene.
 
-## 2. Post-process access constraint
+Status: Planned (Phase 3). As built (Phases 1 and 2), one post-process material
+(`M_IRPostProcess`, math in `IRPostProcess.ush`) computes the signal, noise, grading, and
+palette in a single pass on the capture of `AInfraredSensor`, with all runtime parameters
+in `MPC_IRSensor`. The single pass cannot supersample (noise would land on the render grid,
+not the detector grid), cannot host detector-resolution passes such as blur and gain
+control reductions, and cannot export radiometric data because its output already has the
+palette applied. The two-stage split removes these limits.
 
-In UE's deferred renderer, a post-process material can only sample the GBuffer:
-base colour, normal, metallic, roughness, specular, scene depth, and custom
-depth/stencil. There is no free "temperature" channel. So authored temperature must
-be transported into something the post-process can read. That transport choice is
-the temperature provider, and it is the main modularity-versus-fidelity lever.
+### 1.2 Operating modes
 
-## 3. Temperature providers
+- **Live.** Realtime clock, typically the Preview fidelity preset, display sink. Quick
+  captures to disk are possible on the realtime clock (FR-37).
+- **Record.** Fixed-step clock at the output frame interval, a Level Sequence as the
+  driver, a chosen fidelity preset, beauty-view world rendering optionally disabled, disk
+  sink (FR-34).
 
-All providers output the same thing: a normalized **apparent temperature** per
-pixel, in Kelvin or in degrees relative to ambient. Downstream stages do not care
-which provider produced it.
+### 1.3 Components
 
-### 3.1 Stencil-class provider (default)
+| Component | Kind | Responsibility | Status |
+| --- | --- | --- | --- |
+| `UIRSensorComponent` | Scene component | Owns the capture, stage 1 and stage 2 materials and targets, sensor parameters and setters. Attaches to any rig. | Planned (Phase 3) |
+| `AInfraredSensor` | Actor | Placement wrapper around `UIRSensorComponent`. | Built (Phase 1, currently holds all sensor logic); reduced to a wrapper in Phase 3 |
+| `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Planned (Phase 3) |
+| `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Planned (Phase 3) |
+| `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Planned (Phase 5) |
+| `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
+| `IIRFrameSink`, `UIRDisplaySink`, `UIRDiskSink` | Interface and implementations | Consume sensor frames. | Planned (display Phase 3, disk Phase 5) |
+| `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
+| `FIRSensorPresetRow` | Struct | Sensor preset rows. | Planned (Phase 3) |
+| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Planned (shared Phase 3, recording and local settings Phase 5) |
+| `FInfraredSensorMath` and pure helpers | Structs | Stateless math mirrored by the shaders, unit-tested. | Built (Phase 1), extended from Phase 3 |
 
-- Objects are tagged with a Custom Stencil integer class.
-- A lookup table maps each class to `(delta_T_from_ambient, emissivity)`.
-- The post-process reads Custom Stencil, looks up the class, and computes
-  `T_apparent = T_ambient + delta_T_class`.
-- The LUT is held in the MPC (vector array) or a tiny 1D lookup texture.
+New types use the `IR` prefix. `AInfraredSensor` and `FInfraredSensorMath` keep their names
+so placed actors and existing references stay valid.
+
+## 2. Rendering constraints and capture configuration
+
+### 2.1 Post-process access constraint
+
+In the deferred renderer a post-process material samples only the GBuffer and scene
+textures: base colour, normal, metallic, roughness, specular, scene depth, custom depth and
+stencil, and the scene colour. There is no temperature channel, so temperature must be
+transported through something a post-process can read. That transport is the temperature
+provider (section 3).
+
+### 2.2 Capture configuration
+
+Status: Planned (Phase 3). As built, the capture uses default show flags, the scene's
+automatic exposure, the default blendable location, and `SCS_FinalColorLDR` into a shared
+render-target asset.
+
+- **Trimmed show flags.** The signal needs scene depth, the base pass (GBuffer for normals
+  and the zero-touch provider), custom depth and stencil, and emissive (material-authored
+  provider). The capture disables, through its `ShowFlagSettings`, everything else that
+  costs GPU time: lighting (which removes direct lighting, shadows including virtual
+  shadow maps, and Lumen global illumination and reflections), ambient occlusion,
+  screen-space reflections, fog and volumetrics, bloom, motion blur, depth of field, eye
+  adaptation, lens effects, and vignetting. Solar loading (section 3.5) is computed
+  analytically from GBuffer normals and does not need engine lighting. The project enables
+  Lumen, virtual shadow maps, and ray tracing in `Config/DefaultEngine.ini`; an untrimmed
+  capture pays for all of them. The exact flag list is maintained in the C++ and in
+  `asset-reference.md`, and is confirmed by the benchmark (section 10).
+- **Fixed exposure, no bloom.** The capture's post-process settings fix exposure (manual,
+  bias 0) and disable bloom, so the linear scene colour read by stage 1 carries authored
+  values unscaled and without halos.
+- **Blendable location.** `M_IRSignal` uses "Replacing the Tonemapper"
+  (`BL_ReplacingTonemapper`). It receives the linear HDR scene colour, and its output is not
+  re-curved by an engine tonemapper. The capture source is `SCS_FinalColorHDR` into a float
+  target, so no LDR encoding is applied.
+- **Render resolution.** Detector resolution times the supersample factor `k`. A settings
+  cap on effective render pixels (default 12 MP) keeps video memory within the 8 GB of the
+  reference hardware. When a preset combination exceeds the cap, `k` drops to the largest
+  value within it (for example `k = 3` for the H30T at Reference fidelity) and the reduction
+  is logged.
+- **Scene-texture extents.** Captures set `bExcludeFromSceneTextureExtents`, so a capture
+  larger than the beauty view does not enlarge the shared scene textures.
+- **Per-sensor targets.** Each sensor creates its render targets at runtime. The shared
+  `RT_IRSensor` asset is retired, because resizing an asset during play modifies the asset
+  in the editor and lets sensors overwrite each other.
+- **Cadence.** `bCaptureEveryFrame` is off. The sensor calls `CaptureScene()` only when its
+  frame index advances (section 5.1).
+
+### 2.3 Custom depth cost
+
+The custom depth pass draws every primitive with Render CustomDepth enabled a second time.
+In dense scenes the dominant surface should be the profile's untagged class 0, with only the
+minority surfaces tagged.
+
+## 3. Stage 1: signal
+
+### 3.1 Signal target
+
+Status: Planned (Phase 3).
+
+`RT_Signal` is an RGBA 16-bit float target at render resolution:
+
+| Channel | Content | Unit |
+| --- | --- | --- |
+| R | Apparent temperature offset from ambient | K |
+| G | Class ID (stencil value; 255 marks a material-authored surface) | integer |
+| B | Range along the view ray | m |
+| A | Emissivity | 0 to 1 |
+
+The post-processing chain stores colour as 16-bit floats, which have 11 significant bits.
+The spacing between representable values is 0.0078 K for offsets of 8 to 16 K, 0.016 K
+for 16 to 32 K, 0.031 K for 32 to 64 K, and 0.25 K for 256 to 512 K (fires). An absolute
+temperature near 288 K would quantize to 0.25 K, coarser than a 50 mK NETD, so stage 1
+carries the offset from ambient. Noise and absolute temperature are computed in stage 2 at
+32-bit precision. A precision test in Phase 3 renders a known offset ramp and checks the
+quantization against these figures.
+
+Temperatures are authored in degrees Celsius (ambient) and kelvin (differences, equal in
+magnitude). Radiometric math uses kelvin. Radiometric output reports kelvin.
+
+In Phase 7, R becomes the at-aperture radiance relative to the ambient radiance (after
+emissivity and atmosphere, section 3.6), scaled to stay within the same precision.
+
+### 3.2 Stencil-class provider (default)
+
+Status: Built (Phase 2) in the single-pass material; moved into stage 1 in Phase 3.
+
+- Surfaces are tagged with a Custom Stencil integer class (Render CustomDepth Pass on, plus
+  CustomDepth Stencil Value). Tagging is per primitive component, so one mesh has one
+  class; per-material detail within a mesh uses the material-authored provider (section
+  3.3).
+- A lookup table maps each class to `(delta_T_from_ambient, emissivity)`, and stage 1
+  computes `T_apparent = T_ambient + delta_T_class`.
+- Translucent surfaces (for example water) carry a class only when their material allows
+  custom depth writes.
 
 #### Scenario profiles
 
-The class lookup table is not fixed. It is grouped into **scenario profiles**, each
-a dictionary that redefines what the stencil classes mean for a given mission. This
-keeps the same sensor usable across very different environments by swapping one data
-asset instead of re-authoring the model.
+The class lookup table is grouped into scenario profiles, each a dictionary that defines
+what the stencil classes mean for a mission type. Swapping the profile retargets the
+sensor to a different environment without re-authoring materials.
 
-Two slots are reserved and keep the same stencil ID across every profile, so detection
-targets stay on consistent IDs across scenarios:
+Two IDs are stable across every profile, so detection targets stay consistent:
 
 - **Class 4 = warm body** (wildlife, survivor, person in water).
 - **Class 5 = hotspot / fire** (flame, smoulder, engine, flare).
 
 Class 0 is the profile's **default background**, used for any untagged surface, so an
-untagged scene reads as sensible terrain rather than falling through to the
-zero-touch proxy. Classes 1 to 3 and 6 are scenario-specific.
+untagged scene reads as plausible terrain. Classes 1 to 3 and 6 are scenario-specific. The
+forest profile is shipped. The urban and flood profiles are specified here and authored in
+Phase 9 (FR-8).
 
-**Forest / wildland (default profile).** Untagged reads as dry/grassy terrain.
+**Forest / wildland (shipped).** Untagged reads as dry, grassy terrain. Committed values
+are in `Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`.
 
-| Stencil | Class                        | Typical delta_T vs ambient | Emissivity |
-|---------|------------------------------|----------------------------|------------|
-| 0       | dry / grassy terrain (bg)    | + small (solar loaded)     | 0.92       |
-| 1       | foliage / canopy             | ~0                         | 0.96       |
-| 2       | bare soil / rock             | + small                    | 0.90       |
-| 3       | water                        | - small                    | 0.96       |
-| 4       | warm body (wildlife/person)  | + moderate (skin)          | 0.98       |
-| 5       | hotspot / fire               | + large                    | 0.90       |
-| 6       | man-made / metal             | variable, low emissivity   | 0.10-0.30  |
+| Stencil | Class | delta_T vs ambient (K) | Emissivity |
+| --- | --- | --- | --- |
+| 0 | dry / grassy terrain (background) | +6 | 0.92 |
+| 1 | foliage / canopy | 0 | 0.96 |
+| 2 | bare soil / rock | +4 | 0.90 |
+| 3 | water | -3 | 0.96 |
+| 4 | warm body | +12 | 0.98 |
+| 5 | hotspot / fire | +80 | 0.90 |
+| 6 | man-made / metal | +2 | 0.20 |
 
-**Urban / earthquake disaster relief.** Untagged reads as concrete/rubble; the point
-is spotting survivors and fires in a built-up, collapsed environment.
+**Urban / earthquake relief (Phase 9).** Untagged reads as concrete or rubble.
 
-| Stencil | Class                        | Typical delta_T vs ambient | Emissivity |
-|---------|------------------------------|----------------------------|------------|
-| 0       | concrete / rubble (bg)       | + small (solar loaded)     | 0.92       |
-| 1       | asphalt / road               | + moderate (solar loaded)  | 0.93       |
-| 2       | void / cavity / shadowed gap | - small (cooler)           | 0.90       |
-| 3       | water / leak                 | - small                    | 0.96       |
-| 4       | warm body (survivor)         | + moderate                 | 0.98       |
-| 5       | hotspot / fire / smoulder    | + large                    | 0.90       |
-| 6       | vehicle / structural metal   | variable, low emissivity   | 0.10-0.30  |
+| Stencil | Class | Typical delta_T vs ambient | Emissivity |
+| --- | --- | --- | --- |
+| 0 | concrete / rubble (background) | small positive (solar loaded) | 0.92 |
+| 1 | asphalt / road | moderate positive (solar loaded) | 0.93 |
+| 2 | void / cavity / shadowed gap | small negative | 0.90 |
+| 3 | water / leak | small negative | 0.96 |
+| 4 | warm body (survivor) | moderate positive | 0.98 |
+| 5 | hotspot / fire / smoulder | large positive | 0.90 |
+| 6 | vehicle / structural metal | variable | 0.10 to 0.30 |
 
-**Flood / sea rescue.** Untagged reads as open water; warm bodies stand out strongly
-against a cool background.
+**Flood / sea rescue (Phase 9).** Untagged reads as open water.
 
-| Stencil | Class                        | Typical delta_T vs ambient | Emissivity |
-|---------|------------------------------|----------------------------|------------|
-| 0       | open water (bg)              | - small (cool)             | 0.96       |
-| 1       | shore / land                 | + small                    | 0.92       |
-| 2       | debris / flotsam             | ~0                         | 0.94       |
-| 3       | wet / submerged structure    | - small                    | 0.95       |
-| 4       | warm body (person in water)  | + moderate                 | 0.98       |
-| 5       | hotspot / engine / flare     | + large                    | 0.90       |
-| 6       | boat / hull / metal          | variable, low emissivity   | 0.10-0.30  |
+| Stencil | Class | Typical delta_T vs ambient | Emissivity |
+| --- | --- | --- | --- |
+| 0 | open water (background) | small negative | 0.96 |
+| 1 | shore / land | small positive | 0.92 |
+| 2 | debris / flotsam | about 0 | 0.94 |
+| 3 | wet / submerged structure | small negative | 0.95 |
+| 4 | warm body (person in water) | moderate positive | 0.98 |
+| 5 | hotspot / engine / flare | large positive | 0.90 |
+| 6 | boat / hull / metal | variable | 0.10 to 0.30 |
 
-Profiles are implemented as data assets (a `DataTable` of class rows, or a preset of
-MPC vector-array values). The active profile is selected on the sensor actor and
-populates the `ClassLUT` the material samples, so switching mission type is a
-runtime data swap with no material changes. Values above are starting points and are
-tuned per profile. Adding a new scenario is adding a new profile asset. Phase 2 authors only the forest /
-wildland profile; the remaining profiles are deferred (section 3.5, `requirements.md`
-FR-5a).
+#### Class lookup transport
 
-### 3.2 Material-authored provider (override)
+- The profile is a DataTable of `FIRScenarioClassRow` (`Stencil : int32`,
+  `ClassName : FName`, `DeltaTFromAmbient : float`, `Emissivity : float`).
+  `FIRScenarioProfile::BuildClassLUT` packs it into a dense array indexed by stencil value:
+  gaps take the stencil-0 background row, negative stencils are skipped.
+- The array is uploaded as a runtime `N x 1` RGBA 16-bit float texture (`R` delta-T,
+  `G` emissivity; `B` and `A` are reserved for solar absorptivity and thermal inertia,
+  section 3.5) and sampled at `(stencil + 0.5) / N`. A Material Parameter Collection holds
+  scalars and vectors but not textures, so the texture is bound on each sensor's dynamic
+  material instance.
+- Stencil 255 is the material-authored marker and bypasses the lookup. Any other stencil
+  at or beyond `N` reads the background class. As built, such values clamp to the last row
+  through the sampler; Phase 3 changes this to the background class.
+- The scenario is a property of the world, not of a sensor. In Phase 3 the profile and the
+  texture move from `AInfraredSensor` to `AIRThermalEnvironment`, and all sensors share the
+  texture.
+- The solar and thermal-inertia fields are added to the row struct with section 3.5, which
+  re-imports the CSV and extends the load-and-assert test.
 
-- Scene materials opt in by inheriting a shared base layer that contains a branch:
-  when the global MPC flag `ThermalMode` is on, the material goes unlit and writes
-  its authored temperature (as a function of ambient) into emissive; otherwise it
-  renders normally.
-- A dedicated capture pass (or a capture with `ThermalMode` on) reads that emissive
-  as the radiometric signal.
-- Where present, this overrides the stencil class for those surfaces.
+### 3.3 Material-authored provider (override)
 
-### 3.3 Zero-touch fallback
+Status: Planned (Phase 6).
 
-- For untagged, non-authored surfaces, derive a coarse apparent temperature from the
-  GBuffer (ambient baseline plus small modifiers from luminance and roughness).
-- Guarantees output on an untouched scene; lowest fidelity.
+- A material opts in by routing its output through `MF_IRAuthoredThermal`. The authored
+  material uses the Unlit shading model. While the world `ThermalMode` flag is on, its
+  emissive output is the authored temperature offset from ambient in kelvin. Because stage 1
+  reads linear scene colour at fixed exposure with no bloom (section 2.2), that value
+  arrives unchanged.
+- The owning primitive is tagged with stencil 255. Stage 1 reads the scene colour as the
+  temperature offset at those pixels and the class lookup everywhere else. The marker is
+  per component and the value is per material, so a tree tagged 255 shows different bark
+  and leaf temperatures from its two materials.
+- Provider mode 1 (whole-frame material) reads every pixel as authored, for fully authored
+  scenes.
+- `ThermalMode` is a world flag, so authored materials also show their thermal emissive in
+  the beauty view. Toggling the flag around each capture and a shading-model switch for dual
+  appearance are deferred (`backlog.md`).
 
-### 3.4 Solar loading and time of day
+### 3.4 Zero-touch fallback
 
-A thermal sensor sees emitted heat, not reflected light, so the sun does not appear
-as glare or specular highlights. It appears as heating. Three terms sit on top of
-the provider's base apparent temperature, and all three are stateless and cheap:
+Status: Planned (Phase 6).
 
-1. **Ambient as master dial.** `T_ambient` is a function of time of day, so one
-   control sets the baseline the whole scene sits around (cooler at night, warmer by
-   day).
+For untagged, non-authored surfaces in provider mode 2, stage 1 derives a coarse apparent
+temperature from the GBuffer: the ambient baseline plus small modifiers from base-colour
+luminance and roughness. It guarantees output on an untouched scene at the lowest
+fidelity.
 
-2. **Instantaneous solar loading (directional heating).**
-   `dT_solar = f_cloud * S * k_solar_class * max(0, dot(N, L_sun))`
-   - `N` is the world normal (available in the GBuffer), `L_sun` the sun direction
-     (a parameter, or read from the level's directional light), `S` a solar-intensity
-     scalar tied to time of day (0 at night, peak in the afternoon), and
-     `k_solar_class` the per-class solar absorptivity. `f_cloud` is the cloud factor
-     from item 4.
-   - Produces sun-versus-shade differential and the sun-baked false hotspots that
-     matter for fire discrimination. Thermal crossover falls out naturally as
-     `S` approaches 0, and overcast flattens the differential as `f_cloud` drops.
-   - Approximation: with no shadow sample this heats a sun-facing surface even when
-     another object occludes it. Optional later refinement is to sample the engine's
-     lit result as a sun-exposure mask.
+### 3.5 Ambient, solar loading, and time of day
 
-3. **Diurnal thermal lag (thermal inertia), stateless.** Under a daily periodic
-   heating cycle, a surface settles into a phase-lagged, amplitude-damped version of
-   the forcing, so inertia is modeled per class by a phase lag and an amplitude, both
-   derived from one `thermal_inertia_class` value, instead of integrating heat over
-   time:
-   `T_apparent(t) = T_ambient(t) + dT_class + dT_solar + f_cloud * A_class * daily(t - phi_class)`
-   where `daily()` is the normalized diurnal curve, `A_class` the amplitude (low for
-   low-mass leaves, high for heat-retaining rock or water), and `phi_class` the lag
-   (near zero for thin objects, hours for dense or wet mass). This reproduces the
-   afternoon peak, warm water and warm roads at night, and low-mass objects tracking
-   air temperature, with no per-frame state.
+Status: Planned (Phase 7).
 
-4. **Cloud cover, stateless.** A single `CloudCover` scalar in [0, 1] (0 clear, 1
-   fully overcast) reduces solar heating through a factor `f_cloud = 1 - CloudCover`
-   (the curve can be shaped). It multiplies both the instantaneous solar term and the
-   diurnal amplitude, so one control covers "less direct sun right now" and "less heat
-   banked over the day." Using the same scalar for both reads as "it has been about
-   this cloudy on average all day," which is the intended simplification. To decouple
-   a clear morning from an overcast afternoon, split it later into a current
-   `CloudCover` and a `CloudHistory` scalar feeding the two terms separately. The same
-   parameter can later also damp night-time radiative sky cooling, which cloud cover
-   physically reduces, once that term exists.
+A thermal sensor sees emitted heat, not reflected light, so the sun appears as heating,
+not as glare. Three stateless terms sit on top of the provider's base apparent
+temperature, all driven by simulation time (section 5):
 
-The final apparent temperature feeding section 4 is the provider base plus these
-terms. What this deliberately does not model is event-driven thermal history (a
-surface shaded by a passing cloud an hour ago, an engine cooling after shutoff, heat
-diffusing from a just-ignited fire); that needs a stateful transient simulation and
-is out of scope (see requirements section 6).
+1. **Ambient as master dial.** `T_ambient` is a function of time of day.
+2. **Instantaneous solar loading.**
+   `dT_solar = f_cloud * S * k_solar_class * max(0, dot(N, L_sun))`, with `N` the GBuffer
+   world normal, `L_sun` the sun direction, `S` the solar intensity for the time of day,
+   and `k_solar_class` the per-class solar absorptivity. It produces sun-versus-shade
+   differential and sun-baked false hotspots; thermal crossover follows as `S` approaches
+   0. Without a shadow sample, a sun-facing surface heats even when occluded; sampling the
+   engine's lit result as a sun-exposure mask is a later refinement.
+3. **Diurnal thermal lag.** Under a periodic daily forcing, a surface settles into a
+   phase-lagged, amplitude-damped copy of it, so inertia is modeled per class by an
+   amplitude and a lag derived from one thermal-inertia value:
+   `T_apparent(t) = T_ambient(t) + dT_class + dT_solar + f_cloud * A_class * daily(t - phi_class)`.
+4. **Cloud cover.** `f_cloud = 1 - CloudCover` scales both solar terms, read as average
+   cloudiness so far in the day. It can be split later into current and accumulated
+   cloudiness, and can also damp night-time radiative sky cooling once that term exists.
 
-### 3.5 Phase 2 scope and transport (implementation delta)
+Event-driven thermal history (a surface shaded an hour ago, an engine cooling after
+shutoff) needs a stateful transient simulation and is out of scope.
 
-Phase 2 implements the provider layer and the test gate: the stencil-class provider
-(default), the material-authored override, and the zero-touch fallback, with one
-authored scenario profile. The concrete choices for this phase, recorded so later
-phases build against them:
+### 3.6 Radiometry and range
 
-- **Scope: one profile.** Only the forest / wildland profile is authored and shipped in
-  Phase 2. The data path stays profile-generic (a selectable `DataTable`, not hardcoded
-  values), so the urban/earthquake and flood/sea-rescue profiles are a later data
-  addition, not a rework. See `requirements.md` FR-5a for the deferral.
-- **Provider selection.** `ProviderMode` (MPC scalar) selects the base path: `0`
-  stencil, `1` material-authored, `2` zero-touch. Phase 2 uses a hard switch, not a
-  blend. Where a surface authors its own temperature (section 3.2), that value overrides
-  the stencil-class result; the override is resolved in the post-process, not by
-  switching `ProviderMode`.
-- **Class lookup transport.** The per-class table is transported to the post-process as
-  a small runtime lookup texture rather than an MPC vector array (section 3.1 allowed
-  either). `AInfraredSensor` reads the active profile `DataTable` and writes an `N x 1`
-  `RGBA16f` texture: `R = DeltaTFromAmbient`, `G = Emissivity`, with `B` and `A` reserved
-  for the Phase 3 solar-absorptivity and thermal-inertia terms. The post-process samples
-  it at `(CustomStencil + 0.5) / NumClasses`. The texture and its companion `NumClasses`
-  are set on a per-capture Material Instance Dynamic, because a Material Parameter
-  Collection holds scalars and vectors but not textures; the scalar control dials stay on
-  the MPC (FR-17). The texture is created at runtime and is not a committed asset.
-- **Row schema.** The profile is a `DataTable` of `FIRScenarioClassRow`
-  (`Stencil : int32`, `ClassName : FName`, `DeltaTFromAmbient : float`,
-  `Emissivity : float`). The Phase 3 solar/inertia fields are added to the row struct
-  when those terms land, which re-imports the CSV and extends the load-and-assert test.
-- **Custom stencil.** The stencil provider reads Custom Stencil, so the custom
-  depth-stencil pass with stencil is enabled in `Config/DefaultEngine.ini`
-  (`r.CustomDepth=3`). Untagged surfaces read Custom Stencil `0`, the profile's default
-  background class, so an untagged scene still reads as sensible terrain.
-- **Interim display mapping.** Radiance (Stefan-Boltzmann) and the emissivity-weighted
-  mapping are Phase 3. In Phase 2 the apparent temperature `T = AmbientTemp + DeltaT`
-  is mapped to display relative to ambient through an interim `ThermalSpan` scalar (ambient
-  reads mid-gray, and +/- `ThermalSpan`/2 fills the range), then graded by the existing
-  `Gain` and `Level`, as a provisional stand-in for radiance. `Emissivity` is authored and carried in the lookup texture in Phase 2 but is
-  not consumed until the Phase 3 radiance stage.
+Status: Planned (Phase 7).
 
-## 4. Radiometry and range model
+**Temperature to radiance.** Broadband Stefan-Boltzmann approximation,
+`L_obj = emissivity * sigma * T_apparent^4`, with `sigma` folded into a tunable gain. A
+linearized form `L_obj ~= L_ambient + k * (T_apparent - T_ambient)` is available.
 
-### 4.1 Apparent temperature to radiance
+**Range.** With scene depth `d`, atmospheric extinction `beta`, and characteristic sensor
+range `R_ref`, normalized range is `r = d / R_ref`:
 
-Broadband Stefan-Boltzmann approximation:
+- atmospheric blend: `tau = exp(-beta * d)`,
+  `L_sensor = tau * L_obj + (1 - tau) * L_path`, so distant objects wash toward the path
+  radiance;
+- contrast falloff, noise growth, and blur growth increase with `r`.
+
+A sensor that is unusable past about ten metres and one usable to kilometres are the same
+shader with different `beta` and `R_ref`.
+
+**Where it runs.** Emissivity and the atmospheric blend apply per render sample in stage 1,
+because they need per-sample emissivity and depth. Stage 2 integrates radiance over each
+detector footprint (section 4.1) and reports apparent temperature as brightness
+temperature (emissivity 1), the convention of radiometric cameras.
+
+## 4. Stage 2: sensor
+
+Status: Planned (Phase 3 for integration, temporal noise, mapping, and palette; Phase 8
+for the rest). Stage 2 runs once per sensor frame at detector resolution, as materials
+drawn into the sensor's targets with `DrawMaterialToRenderTarget`. The math lives in
+`IRSensor.ush`.
+
+### 4.1 Detector integration
+
+Each detector averages its `k x k` block of render samples (a box filter matching the
+detector footprint).
+
+- Until Phase 7 the average is taken over the temperature offset, a linear stand-in.
+- From Phase 7 the average is taken over radiance. A pixel's radiance is then the
+  area-weighted mix of the radiances of its parts, the mixing model used to retrieve
+  sub-pixel fire temperatures from satellite thermal imagery (Dozier 1981). Because
+  radiance grows with `T^4`, a hot fraction occupying a small part of a detector raises its
+  reading far more than its area share, which is the effect that makes small fires
+  detectable.
+- The class ID takes the centre sample (a label, not a quantity). The range takes the
+  centre sample.
+
+### 4.2 Optics
+
+A separable Gaussian (MTF) with radius in texel units (`1 / detector size`), optionally
+angular through the FOV, growing with normalized range `r`.
+
+### 4.3 Noise
+
+- **Temporal.** Gaussian with standard deviation equal to NETD in kelvin, added to the
+  apparent temperature before display mapping. Uniform values come from the PCG integer
+  hash of (detector x, detector y, frame index, sensor seed); a Box-Muller transform makes
+  them Gaussian. PCG is the default recommended by the GPU hash study of Jarzynski and
+  Olano (2020). Integer hashing removes the precision loss of the as-built float hash,
+  whose first step `frac(P * 345.45)` keeps about 32 distinct values at detector x = 1280
+  and about 8 after one hour of accumulated time. The same frame index and seed always
+  reproduce the same noise. NETD default: 0.05 K. The as-built `NETD` is a uniform
+  amplitude in display units; Phase 3 replaces it.
+- **Fixed pattern.** A per-detector offset and gain from the hash of (x, y, sensor seed),
+  independent of frame index. Drift is a function of simulation time (Phase 8).
+
+### 4.4 Detector response
+
+A microbolometer integrates scene radiance with a thermal time constant of 8 to 12 ms.
+Within one 30 Hz frame (33 ms) that produces smear along fast motion. Render mode models it
+with `k_t` temporal sub-samples per sensor frame, weighted by `exp(-dt_i / tau)`, where
+`dt_i` is the age of each sub-sample. Live mode uses `k_t = 1`. The weights depend only on
+simulation time, so the result is independent of the render rate (Phase 8).
+
+### 4.5 Artefacts
+
+Dead and hot pixels from the seeded hash, and vignetting, each toggleable (Phase 8).
+
+### 4.6 Gain control and display mapping
+
+- **Interim mapping (Built, Phase 2).** `V = 0.5 + delta_T / ThermalSpan`: ambient reads
+  mid-grey and plus or minus `ThermalSpan / 2` fills the range, then
+  `V = saturate((V - Level) * Gain)`. It moves into stage 2 in Phase 3 and is replaced by
+  automatic gain control in Phase 8.
+- **Automatic gain control (Phase 8).** A percentile window of the frame's signal, found by
+  a downsampled reduction, maps to 0..1, with manual gain and level override. Temporal
+  smoothing uses `alpha = 1 - exp(-dt / tau_agc)`.
+
+### 4.7 Palette
+
+White-hot (identity) and black-hot (inverted) are built. A false-colour ramp (ironbow)
+through a 1D gradient texture arrives in Phase 8. Selection is a per-sensor parameter.
+
+### 4.8 Order of operations
+
+Detector integration, optics, detector response, noise (temporal and fixed pattern),
+radiometric output (apparent temperature in kelvin, 32-bit float), gain control and
+mapping, palette, display output (8-bit).
+
+## 5. Time and determinism
+
+### 5.1 Simulation clock
+
+Status: Planned (Phase 3).
+
+`UIRSimClockSubsystem` holds the simulation time in double precision. In realtime mode it
+advances by the world's delta time. Each sensor's frame index is
+`floor(SimTime * FrameRateHz)`. A sensor captures and runs stage 2 only when its frame index
+advances, and holds its last frame otherwise. The image therefore updates at the sensor's
+rate, as a real camera's does, whatever the render rate, and at render rates above the
+sensor rate the capture cost drops proportionally. In realtime mode, when the render rate
+falls below the sensor rate, frame indices are skipped; live output is not frame-accurate.
+
+### 5.2 Time modes
+
+- **Realtime.** Engine time.
+- **Fixed-step (Phase 5).** `UIRFixedStepTimeStep`, an engine custom time step installed for
+  the duration of render mode, sets each tick's delta to one output frame interval and does
+  not wait for the wall clock. Movie Render Queue drives time the same way, through its own
+  custom time step that replays precomputed frame timings. The output interval is one over
+  the highest active sensor rate; a slower sensor holds frames and writes only when its
+  frame index advances.
+
+### 5.3 Determinism rules
+
+- Time-dependent model code reads only `UIRSimClockSubsystem` (simulation time, frame
+  index), never the wall clock (NFR-6).
+- Random values come from the PCG hash of explicit inputs (position, frame index, seed),
+  never from engine random streams.
+- Stateful effects (detector response, gain-control smoothing, fixed-pattern drift) use
+  time-step-aware formulas and reset at the start of a recording.
+- A fixed-step render of the same sequence, presets, and seed reproduces the same
+  radiometric frames on the same machine and build (NFR-7). Across GPUs and drivers, output
+  is compared within a tolerance.
+
+## 6. Recording and replay
+
+Status: Planned (Phase 5).
+
+### 6.1 Drivers
+
+Level Sequences are the replay format. A sequence is authored in Sequencer or recorded from
+a live session with Take Recorder, which records actors and their properties into a Level
+Sequence that plays back like any other sequence. Sensor and world parameters are
+interpolatable properties (`Interp`) with validated setters (section 7.2), so a sequence
+reproduces zoom, palette, ambient, and other changes.
+
+### 6.2 Render mode
+
+`UIRRecorder` runs a recording:
+
+1. Load the sequence and level; resolve the sensors to record.
+2. Install the fixed-step time step at the output rate; apply the fidelity preset.
+3. Optionally disable beauty-view world rendering (`UGameViewportClient`
+   `bDisableWorldRendering`), giving the GPU to the sensors.
+4. Run warm-up frames (setting, default 30), which are not written, so texture streaming
+   and other caches settle.
+5. Play the sequence; on each sensor frame, pass the frame to the sinks.
+6. At the end, restore the time step and settings, flush the sinks, and run the encoder.
+
+### 6.3 Sinks
+
+`IIRFrameSink` receives each sensor frame: sensor identity, frame index, simulation time,
+pose, a parameter snapshot, and the stage 2 targets.
+
+- **Display sink.** Binds the display target to a widget (Phase 3).
+- **Disk sink.** Reads targets back with `FRHIGPUTextureReadback` (asynchronous; the copy is
+  polled, not waited on) and writes files through the engine's ImageWriteQueue module. A
+  bounded number of frames is in flight. In fixed-step mode a full queue holds the next
+  tick, so no frame is dropped. In live captures a full queue drops frames and counts them.
+
+### 6.4 Output layout and formats
 
 ```
-L_obj = emissivity * sigma * T_apparent^4
+<OutputRoot>/<YYYYMMDD-HHMMSS>_<SequenceName>/
+  manifest.json
+  <SensorName>/
+    frames.csv
+    display/<SensorName>_000000.png
+    radiometric/<SensorName>_000000.exr
+    <SensorName>.mp4                      (when encoding is enabled)
 ```
 
-`sigma` is folded into a single tunable gain, since absolute radiometric units are
-not the goal. A linearized form around ambient is available for cheaper math:
+- **Display.** 8-bit PNG, palette applied, detector resolution.
+- **Radiometric.** 32-bit float EXR, ZIP compression. Channels: R apparent temperature with
+  noise (K), G class ID, B range (m), A apparent temperature without noise (K). Uncompressed,
+  a 1280×1024 frame is 21 MB; a setting reduces the channel set or disables radiometric
+  output.
+- **Metadata.** `frames.csv`, one row per written frame: `frame_index`, `sim_time_s`,
+  `pos_x_cm`, `pos_y_cm`, `pos_z_cm`, `pitch_deg`, `yaw_deg`, `roll_deg`, `hfov_deg`,
+  `detector_x`, `detector_y`, `supersample_k`, `frame_rate_hz`, `provider`, `profile`,
+  `ambient_c`, `netd_k`, `gain`, `level`, `palette`, `seed`.
+- **Manifest.** JSON: plugin version, engine version, sequence path, output rate, sensor and
+  fidelity presets, the full parameter set of each sensor and of the world, and the seeds.
 
-```
-L_obj ~= L_ambient + k * (T_apparent - T_ambient)
-```
+### 6.5 Encoding
 
-### 4.2 Range-driven attenuation and fidelity (unit-agnostic)
+After a recording, the recorder runs the encoder executable from the local settings
+(default `ffmpeg`, resolved on `PATH`) with the argument template from the shared settings,
+for example
+`-framerate {rate} -i display/{sensor}_%06d.png -c:v libx264 -crf 18 -pix_fmt yuv420p {sensor}.mp4`.
+A lossless template (for example `-c:v ffv1`) is available. Radiometric frames are never
+encoded lossily.
 
-Let `d` be scene depth at the pixel. Distance effects are driven by two sensor
-parameters: `beta` (atmospheric extinction) and `R_ref` (characteristic sensor
-range). Define normalized range `r = d / R_ref`.
+### 6.6 Movie Render Queue (future option)
 
-- **Atmospheric blend:** `tau = exp(-beta * d)`;
-  `L_sensor = tau * L_obj + (1 - tau) * L_path`, where `L_path` is the
-  ambient/path radiance. Distant objects wash toward ambient.
-- **Contrast falloff:** scene contrast is additionally scaled by a function of `r`
-  so a short-range sensor loses detail quickly. For example
-  `contrast_scale = exp(-r)` or a configurable curve.
-- **Noise growth:** effective NETD scales up with `r`, so far objects are noisier.
-- **Blur growth:** MTF blur radius grows with `r` (atmospheric and diffraction
-  blur).
+Movie Render Queue (MRQ) is not used. It renders the main camera rather than the sensor
+captures, so a second exposure and tonemap configuration would have to match the live path.
+Its custom post-process passes must be EXR. Its accumulation of spatial and temporal
+samples per output frame would average the per-sample sensor noise and change the
+simulated NETD. Movie Render Graph lists 32-bit post-process material rendering among its
+unsupported features. Because stage 1 is a post-process material, it can later be added to
+MRQ's additional post-process materials for side-by-side beauty and thermal renders; the
+option is recorded in `backlog.md`.
 
-Because everything is expressed through `beta` and `R_ref`, a "can't see past ~10 m"
-sensor and a "good to kilometres" sensor are the same shader with different
-parameter values. No distance constant is baked into the material.
+## 7. Parameters and control
 
-## 5. Sensor effects
+### 7.1 World and sensor parameters
 
-- **Temporal noise (NETD):** per-detector random value, reseeded per frame from a
-  time parameter, amplitude from the NETD control (and range per 4.2).
-- **Fixed-pattern noise:** a static or slowly drifting per-detector offset/gain,
-  sampled in sensor-pixel space so it is stable across frames.
-- **MTF blur:** separable Gaussian with radius in texel units (`1 / RT_size`),
-  optionally angular via FOV, growing with range.
-- **Dead/hot pixels, vignetting:** optional, toggleable.
+World parameters live on `AIRThermalEnvironment` and are written to `MPC_IRWorld`; sensor
+parameters live on each `UIRSensorComponent` and are written to that sensor's dynamic
+material instances (FR-28). Defaults are the C++ initializers (NFR-8).
 
-## 6. Tone mapping and palette
+#### World parameters
 
-- **AGC:** estimate the frame's radiance min/max (or a percentile window) and map to
-  0..1. Manual gain/level override available. Min/max estimation can use a cheap
-  downsample or a running approximation to stay within budget.
-- **Palette:** white-hot (identity), black-hot (invert), and a false-colour ramp
-  (for example ironbow) via a 1D gradient texture or analytic ramp. Selected by an
-  MPC index.
+| Parameter | Unit / range | Default | Phase |
+| --- | --- | --- | --- |
+| `AmbientTemp` | °C, -50 to 60 | 15 | Built (2), moves in 3 |
+| `ScenarioProfile` | DataTable (not an MPC value) | Forest | Built (2), moves in 3 |
+| `ThermalMode` | bool | off | 6 |
+| `TimeOfDay` | h, 0 to 24 | 12 | 7 |
+| `SunDirection` | unit vector | from level light | 7 |
+| `SolarIntensity` | 0 to 1 (from time of day) | derived | 7 |
+| `CloudCover` | 0 to 1 | 0 | 7 |
+| `AtmosphericExtinction` (`beta`) | 1/m, 0 or more | 0 | 7 |
+| `PathRadiance` | relative | derived from ambient | 7 |
 
-## 7. Resolution-agnostic strategy
+#### Sensor parameters
 
-- Render target size is a parameter. The material never references a pixel count.
-- Texel size `1 / RT_size` drives every kernel; angular size via FOV where a
-  real-world angle matters.
-- Noise is one sample per detector at sensor resolution.
-- Display upscale is a separate UMG stage with a selectable filter and does not feed
-  back into the model.
+| Parameter | Unit / range | Default | Phase |
+| --- | --- | --- | --- |
+| `SensorPreset` | DataTable row | Boson+ 640, 50° | 3 |
+| `DetectorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1), default changes in 3 |
+| `SupersampleFactor` (`k`) | 1 to 4 | 1 | 3 |
+| `FrameRateHz` | 1 to 60 | 30 | 3 |
+| `BaseFOV` | horizontal degrees, 1 to 170 | from preset | Built (1) |
+| `Zoom`, `ZoomMin`, `ZoomMax` | ratio | 1, 1, 10 | Built (1) |
+| `ProviderMode` | stencil, material, zero-touch | stencil | Built (2) |
+| `NETD` | K, 0 to 1 | 0.05 | Built (1, display units), K in 3 |
+| `NoiseSeed` | int32 | 0 | 3 |
+| `Gain`, `Level` | ratio, offset | 1, 0 | Built (1) |
+| `ThermalSpan` | K, 0.01 or more (interim) | 60 | Built (2) |
+| `Palette` | white-hot, black-hot, ironbow | white-hot | Built (1, index), enum in 3 |
+| `GainControlMode` | manual, automatic | manual | 8 |
+| `RangeRef` (`R_ref`) | m | from preset | 7 |
+| `BlurRadiusTexels` | texels | 0.5 | 8 |
+| `FPNAmount` | K | 0 | 8 |
+| `ResponseTimeConstant` | ms | 10 | 8 |
 
-## 8. Performance strategy
+### 7.2 Runtime control API
 
-- Dominant cost is the scene re-render from the capture, not the post-process math.
-- Levers: capture only needed show-flags, capture on demand versus every frame where
-  the use case allows, lower sensor resolution, and standard scalability settings.
-- The post-process is cheap at sensor resolution; AGC's min/max pass is the one part
-  to keep lightweight (downsample rather than full-resolution reduction).
-- Sensor resolution is the primary dial toward the 60 fps target.
+Status: Planned (Phase 3).
 
-## 9. Material Parameter Collection schema (MPC_IRSensor)
+As built, the actor re-reads its properties every tick, so values edited in the details
+panel during play take effect on the next frame. The properties are `protected` and have no
+setters, so widgets, controllers, and level scripts have no supported way to change them,
+and the editor-only `ClampMin` metadata does not validate runtime writes.
 
-| Parameter            | Type   | Meaning                                         |
-|----------------------|--------|-------------------------------------------------|
-| AmbientTemp          | scalar | Ambient temperature baseline (driven by TimeOfDay) |
-| TimeOfDay            | scalar | Master time-of-day; drives ambient and `S`      |
-| SunDirection         | vector | Sun direction for solar loading (`L_sun`)       |
-| SolarIntensity       | scalar | `S`, solar-loading strength (0 night, peak day) |
-| CloudCover           | scalar | 0 clear .. 1 overcast; `f_cloud` scales solar   |
-| ThermalMode          | scalar | 0/1 switch for material-authored provider       |
-| ProviderMode         | scalar | 0 stencil, 1 material, 2 zero-touch (or blend)   |
-| Beta                 | scalar | Atmospheric extinction coefficient              |
-| RangeRef             | scalar | Characteristic sensor range `R_ref`             |
-| PathRadiance         | scalar | Ambient/path radiance for the distance blend    |
-| RadianceGain         | scalar | Folded Stefan-Boltzmann gain                    |
-| NETD                 | scalar | Temporal noise amplitude                        |
-| FPNAmount            | scalar | Fixed-pattern noise amplitude                   |
-| BlurRadiusTexels     | scalar | Base MTF blur radius in texels                  |
-| Time                 | scalar | Drives temporal noise                           |
-| AGCMode              | scalar | 0 auto, 1 manual                                |
-| Gain, Level          | scalar | Manual AGC controls                             |
-| PaletteIndex         | scalar | 0 white-hot, 1 black-hot, 2 ironbow, ...        |
-| ClassLUT[]           | vector | Per-class: delta_T, emissivity, solar absorptivity, thermal inertia (amplitude + phase) |
+From Phase 3, each parameter has one validated setter (a `BlueprintCallable` function, also
+named as the property's `BlueprintSetter`) that clamps to the documented range, applies on
+the next sensor frame, and raises an `OnSettingsChanged` event for user interfaces. Getters
+are `BlueprintPure`. Properties are `Interp`, so Sequencer keys them; routing Sequencer
+writes through the setters is verified in Phase 5.
 
-`ClassLUT` is populated from the active scenario profile (section 3.1); the profile
-itself is a data asset selected on the sensor actor, not an MPC scalar. This table is
-the target schema across all phases; the Phase 1 subset is `Time`, `NETD`,
-`PaletteIndex`, `Gain`, `Level`. Phase 2 adds `ProviderMode`, `AmbientTemp`, and the interim `ThermalSpan` as live scalars, and
-transports `ClassLUT` as a runtime lookup texture on a per-capture material instance
-rather than as MPC entries (section 3.5). The MPC asset only registers parameter names; the
-authoritative runtime values are the C++ actor defaults (see `asset-reference.md`),
-written to the collection each tick.
+### 7.3 Input bindings
 
-## 10. Plugin layout
+Status: Planned (Phase 3).
 
-Present (Phase 1):
+The plugin ships an Enhanced Input mapping context (`IMC_IRSensorDefault`) and input actions
+for zoom, palette cycle, gain, level, gain-control toggle, provider cycle, active-sensor
+cycle, and recording start and stop. A small binding helper connects them to the active
+sensor's API. They are thin assets validated by load-and-assert tests, and their default
+keys are recorded in `asset-reference.md`. Projects can use their own bindings and call the
+API directly.
+
+## 8. Configuration
+
+Status: Planned (shared settings Phase 3, recording and local settings Phase 5, engine
+discovery Phase 4).
+
+### 8.1 Plugin settings
+
+Two `UDeveloperSettings` classes use the engine configuration hierarchy:
+
+- **`UIRSensorSettings`** (`config=Game`, `defaultconfig`): shared project settings, shown
+  under Project Settings and saved to `Config/DefaultGame.ini` in section
+  `[/Script/InfraredSensor.IRSensorSettings]`, which is committed. Output root (default
+  `Saved/IRRecordings`), encoder argument templates, default presets, warm-up frame count,
+  render-pixel cap, radiometric channel set.
+- **`UIRSensorLocalSettings`** (`config=EditorPerProjectUserSettings`): machine-local
+  settings, shown under Editor Preferences and saved under `Saved/Config`, which is
+  git-ignored. Encoder executable path (default `ffmpeg` on `PATH`).
+
+### 8.2 Engine discovery for scripts
+
+The engine-backed gate (`scripts/ci/engine_gate.sh`) locates the engine without a
+committed machine path:
+
+1. `UE_ROOT`, if set in the environment, overrides discovery.
+2. Otherwise the gate reads `EngineAssociation` from `InfraredSimulator.uproject`. A
+   version string (for example `5.5`) resolves through the launcher's registry entry
+   `HKEY_LOCAL_MACHINE\SOFTWARE\EpicGames\Unreal Engine\<version>`, value
+   `InstalledDirectory`. A GUID (source build) resolves through
+   `HKEY_CURRENT_USER\SOFTWARE\Epic Games\Unreal Engine\Builds`.
+3. If neither resolves, the gate fails with instructions to set `UE_ROOT`.
+
+`clang-format` is found on `PATH` or through the `CLANG_FORMAT` variable, as already
+documented in `standards.md`. Environment variables serve only as optional overrides; no
+repository-level environment file is used.
+
+## 9. Presets
+
+Status: Planned (Phase 3).
+
+### 9.1 Sensor presets
+
+`Plugins/InfraredSensor/Data/Sensors/SensorPresets.csv`, imported into
+`DT_SensorPresets` (`FIRSensorPresetRow`). Columns: `Name`, `DetectorX`, `DetectorY`,
+`PixelPitchUm`, `FrameRateHz`, `NETD_K`, `HFOVDeg`, `Source`. Initial rows:
+
+| Name | Detector | Frame rate | NETD | HFOV | Source |
+| --- | --- | --- | --- | --- | --- |
+| Lepton35 | 160×120 | 8.7 Hz | 0.05 K | 57° | Teledyne FLIR Lepton 3/3.5 datasheet |
+| BosonPlus640_50 | 640×512 | 30 Hz | 0.05 K | 50° | Boson+ specifications (Professional grade, 9.2 mm lens) |
+| ZenmuseH30T | 1280×1024 | 30 Hz | 0.05 K | 36° | H30T specifications; HFOV derived from the 45.2° diagonal and 5:4 format |
+
+### 9.2 Fidelity presets
+
+| Name | `k` | Intended use |
+| --- | --- | --- |
+| Preview | 1 | Live |
+| Standard | 2 | Recording |
+| Reference | 4 | Recording, highest quality |
+
+The sensor preset sets detector format and optics; the fidelity preset sets render quality.
+The two are chosen independently.
+
+## 10. Performance
+
+### 10.1 Cost model
+
+The scene render behind each capture dominates; stage 2 math at detector resolution costs
+under about 2 ms even with every Phase 8 effect. Capture cost grows with effective render
+pixels (detector pixels times `k^2`) plus a fixed per-view cost, and depends heavily on the
+show flags.
+
+Provisional estimates for the reference hardware, until replaced by benchmark measurements.
+They scale from published UE5 results for the RTX 4060 Laptop GPU at 1080p native (62, 48,
+27, and 19 fps across low to cinematic presets in a dense UE5 title), with the beauty view
+of the current light test scene at about 12 ms:
+
+| Sensor configuration | Render pixels | Live fps, light scene (untrimmed / trimmed capture) | Live fps, dense forest (trimmed) |
+| --- | --- | --- | --- |
+| 640×512, `k = 1` | 0.33 MP | about 55 / 73 | about 30 |
+| 1280×1024, `k = 1` | 1.3 MP | about 37 / 62 | about 27 |
+| 1280×1024, `k = 2` | 5.2 MP | about 16 / 40 | about 18 |
+| 1280×1024, `k = 4` | 21 MP | about 5 / 17 | under 10 |
+
+Recording with the beauty view disabled removes the beauty-view cost; the H30T at Standard
+fidelity is then estimated at about 25 ms per frame in a dense forest.
+
+### 10.2 Levers
+
+- Trimmed show flags (section 2.2), the largest single saving.
+- Capture only on sensor frame ticks (section 5.1).
+- Supersample factor `k`, the main quality-for-cost dial.
+- Beauty view disabled during recording.
+- Tag minority surfaces only (section 2.3).
+- Scene-texture extents exclusion and the render-pixel cap for video memory.
+
+### 10.3 Benchmark mode
+
+Status: Planned (Phase 3).
+
+A committed benchmark map (`Plugins/InfraredSensor/Content/Maps/IRBenchmark`, with a dense
+forest variant in Phase 9) and a fixed camera sequence. The benchmark renders each
+combination of sensor and fidelity preset and writes one CSV row per frame: preset names,
+frame index, GPU time, game-thread time, render-thread time, and video memory in use. The
+power mode is recorded in the run's header. Measured medians replace the estimates in
+section 10.1.
+
+## 11. Resolution- and range-agnostic strategy
+
+- Detector resolution and render resolution are separate parameters (render = detector
+  times `k`). Neither appears as a constant in the math.
+- Stage 1 kernels use the render texel size; stage 2 kernels use the detector texel size;
+  angular sizes go through the FOV.
+- Noise and other per-detector effects are evaluated once per detector on the detector
+  grid.
+- Display upscaling is a separate widget stage and does not feed back into the model.
+- Distance effects use `beta` and `R_ref` only (section 3.6).
+
+## 12. Plugin layout
+
+Built (Phases 1 and 2):
 
 ```
 Plugins/InfraredSensor/
   InfraredSensor.uplugin
-  Shaders/
-    IRPostProcess.ush              IR math: luminance placeholder, palette, noise
+  Data/Scenarios/ScenarioForest.csv
+  Shaders/IRPostProcess.ush
   Source/InfraredSensor/
     InfraredSensor.Build.cs
-    Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h
+    Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
+              InfraredScenarioTypes.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp,
-              Tests/InfraredSensorMathTests.cpp
+              Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp
   Content/
-    MPC_IRSensor                   parameter collection
-    M_IRPostProcess                post-process material (thin Custom-node wrapper)
-    RT_IRSensor                    render target
-    WBP_IRDisplay                  UI widget
+    MPC_IRSensor, M_IRPostProcess, RT_IRSensor, WBP_IRDisplay,
+    Scenarios/ScenarioForest
 ```
 
-The capture actor is the C++ `AInfraredSensor`, not a Blueprint.
+Planned:
 
-Planned (later phases, not yet present): per-provider material functions or `.ush`
-modules for apparent temperature, radiance and range, noise, and AGC and palette; a
-palette gradient; and the scenario-profile data assets (CSV-backed DataTables, see
-section 3.1 and section 11).
+- `Data/Sensors/SensorPresets.csv` (Phase 3).
+- `Shaders/IRCommon.ush` (PCG hash, encoding), `IRSignal.ush` (stage 1), `IRSensor.ush`
+  (stage 2), replacing `IRPostProcess.ush` (Phase 3).
+- Source: `IRSensorComponent`, `IRThermalEnvironment`, `IRSimClockSubsystem`,
+  `IRSensorTypes` (presets, frame structs), `IRFrameSink`, `IRDisplaySink` (Phase 3);
+  `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorSettings` (Phase 5).
+- Content (Phase 3): `M_IRSignal` and `M_IRSensorStage` replace `M_IRPostProcess`;
+  `MPC_IRSensor` is narrowed to world parameters and renamed `MPC_IRWorld`; `RT_IRSensor`
+  is removed; `Scenarios/ScenarioForest` is renamed `DT_Scenario_Forest`;
+  `Sensors/DT_SensorPresets`; `Input/IMC_IRSensorDefault` and input actions;
+  `Maps/IRBenchmark`. Phase 6: `MF_IRAuthoredThermal`.
+- Module dependencies added as features land: `EnhancedInput`, `DeveloperSettings`
+  (Phase 3); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
+  (Phase 5). Editor-only integration, if any, goes in a separate `InfraredSensorEditor`
+  module.
 
-Landing in Phase 2: the stencil provider path in `IRPostProcess.ush`, the forest
-scenario profile as a CSV-backed `DataTable`
-(`Plugins/InfraredSensor/Content/Scenarios/DT_Scenario_Forest`, source
-`Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`), the material-authored shared
-base layer, and the runtime class lookup texture (section 3.5). Only the forest profile
-is authored this phase.
+The UE project (`.uproject`, `Config/`) is at the repository root. The project-level demo
+map is local and untracked; the benchmark and functional-test maps are plugin content and
+tracked.
 
-The UE project (the `.uproject` and `Config/`) lives at the repository root. The
-project-level demo/test map is not tracked; see `phase-1-plan.md` for the rationale.
+## 13. Data and assets convention
 
-## 11. Data and assets convention
+UE stores configuration in binary `.uasset` files, which cannot be diffed or reviewed as
+text. The source of truth stays in text, and binary assets are kept thin and validated by
+automation tests (NFR-8).
 
-UE stores configuration in binary `.uasset` files, which cannot be diffed or reviewed
-as text. To keep the project reviewable and verifiable, the source of truth stays in
-text and binary assets are kept thin and validated by automation tests.
+- **Scalars and behaviour live in C++.** Component and actor properties, and
+  `UDeveloperSettings` classes, hold the authoritative defaults. Material Parameter
+  Collections register parameter names only; their stored values are written at runtime.
+- **Tables are text-backed.** Tabular data (scenario profiles, sensor presets) is a
+  committed CSV, reviewed in pull requests and imported into a DataTable. A test loads the
+  DataTable and checks its rows against the CSV.
+- **Configuration is text.** Shared settings are committed ini sections; machine-local
+  values stay under `Saved/` (section 8).
+- **Irreducibly visual assets are minimized, documented, and tested.** Material graphs,
+  widgets, input assets, and maps are authored in the editor. Their logic is kept in text
+  where possible (the IR math lives in `.ush` files; materials are thin Custom-node
+  wrappers), their configuration is recorded in `asset-reference.md`, and load-and-assert
+  tests guard them.
 
-- Scalars and behaviour live in C++. Actor properties (or a `UDeveloperSettings` /
-  `UDataAsset` with C++ defaults) hold the authoritative values. The Phase 1 runtime
-  parameters follow this: `AInfraredSensor` writes them to `MPC_IRSensor` each tick, so
-  the C++ defaults are authoritative and the MPC asset only registers parameter names.
-- Tables are text-backed. Tabular data (the stencil class thermal/emissivity values and
-  the scenario profiles) is authored as a committed CSV or JSON, reviewed in pull
-  requests, and imported into a UE `DataTable`. The text file is the source of truth;
-  the DataTable `.uasset` is a generated import. A test loads the DataTable and checks
-  its rows against the committed data.
-- Irreducibly visual assets are minimized, documented, and tested. The material graph
-  and the UI widget must be authored in the editor. Their logic is kept in text where
-  possible (the IR math lives in `IRPostProcess.ush`; the material is a thin
-  Custom-node wrapper), their configuration is recorded in `asset-reference.md`, and
-  they are guarded by load-and-assert automation tests (per-asset checks are listed in
-  `asset-reference.md`).
+## 14. Testing approach
 
-All asset-loading tests require the editor, so they run in the engine-backed test lane
-(see `ci-plan.md`), not the engine-free GitHub-hosted checks.
+- **Unit tests** (pure C++, `InfraredSensor.*`): FOV, palette and mapping, class lookup
+  packing, PCG hash determinism and distribution, Box-Muller statistics, detector
+  integration weights, frame-index computation, time-step-aware filters, setter clamping,
+  preset parsing.
+- **Load-and-assert tests** (editor required): `MPC_IRWorld` parameter names; stage 1 and
+  stage 2 materials' domain, blendable location, and references; scenario and sensor-preset
+  DataTables against their CSVs; input assets. The per-asset checks are listed in
+  `asset-reference.md`.
+- **Functional tests** (committed maps): stencil class ordering; two sensors at once; mean
+  signal invariant under `k`; signal precision ramp; determinism (rendering the same frame
+  twice gives identical radiometric output).
+- **Benchmark** (section 10.3): performance figures for NFR-3.
+- **Gate.** The engine-backed `pre-push` gate (Phase 4, `ci-plan.md` section 2) compiles the
+  editor target and runs the unit and load-and-assert tests; functional tests join once the
+  committed maps exist.
 
-## 12. Testing approach
+## 15. Decisions log
 
-- Math-bearing C++ (AGC reduction, range/radiance helpers) gets UE Automation unit
-  tests. These need no editor and run in the fast lane.
-- Binary assets are validated by load-and-assert automation tests: load the asset and
-  assert its contents (for example, `MPC_IRSensor` exposes the expected scalar names;
-  `M_IRPostProcess` is Post Process domain and references the MPC; a scenario DataTable
-  matches its source CSV). These need the editor (engine-backed lane); the per-asset
-  checks are listed in `asset-reference.md`.
-- Material and Blueprint behaviour gets Blueprint functional tests in a small,
-  dedicated, committed test map (a known stencil scene produces the expected relative
-  ordering of pixel values; changing sensor resolution leaves the thermal reading
-  unchanged). The Phase 1 demo map is local and untracked, so this functional-test map
-  is a separate, minimal map added when functional tests land.
-- Phase 1 provides the math unit tests; the asset and functional tests are a tracked
-  follow-up.
-
-## 13. Decisions log
-
-- **2026-10-11** Temperature provider: both stencil-class (default) and
-  material-authored (override), with a zero-touch fallback. Filter consumes a single
-  normalized apparent-temperature input so providers are swappable.
-- **2026-10-11** Target engine: UE 5.5 or newer (Substrate available).
-- **2026-10-11** Docs live as markdown in the repo under `docs/`.
-- **2026-10-11** Distance effects are range-agnostic: driven by `beta` and `R_ref`,
-  no hardcoded distances, covering short-range poor sensors to long-range good ones.
-- **2026-10-11** Stencil classes are grouped into swappable scenario profiles (forest
-  default, urban/earthquake relief, flood/sea rescue). Classes 4 (warm body) and 5
-  (hotspot/fire) keep stable IDs across profiles; class 0 is the profile's default
-  background, so untagged forest surfaces read as dry/grassy terrain.
-- **2026-10-11** Time of day is modeled by three stateless terms: ambient as master
-  dial, instantaneous solar loading (sun angle via world normal), and an analytic
-  diurnal thermal-lag approximation (per-class phase + amplitude). Fully stateful
-  transient heat simulation (event-driven thermal history) is out of scope.
-- **2026-10-11** Cloud cover is a single scalar `f_cloud = 1 - CloudCover` scaling
-  both solar terms (interpreted as average cloudiness so far in the day), with an
-  optional later split into current versus accumulated cloudiness.
-- **2026-10-13** Data and assets: source of truth in text (C++ defaults, or CSV/JSON
-  imported to DataTables); binary assets are kept thin and validated by load-and-assert
-  automation tests. The MPC asset registers parameter names only; authoritative runtime
-  values are the C++ actor defaults.
-- **2026-10-13** Scenario profiles and class thermal/emissivity values are authored as a
-  committed CSV imported into a DataTable; the text file is the source of truth.
-- **2026-10-13** Functional tests use a dedicated committed minimal test map; the
-  Phase 1 demo map remains local and untracked.
-- **2026-10-18** Phase 2 ships the forest / wildland profile only; the data path stays
-  profile-generic (a selectable `DataTable`), so urban/earthquake and flood/sea-rescue
-  are a deferred data addition tuned after the physics phase (see `requirements.md`
-  FR-5a).
-- **2026-10-18** The per-class lookup is transported as a runtime `N x 1` `RGBA16f`
-  texture on a per-capture Material Instance Dynamic (`R` delta-T, `G` emissivity, `B`/`A`
-  reserved for Phase 3), not an MPC vector array. Rationale: it scales to any class count,
-  keeps the MPC schema small, and a Material Parameter Collection cannot hold a texture.
-  The texture is runtime-generated and not committed.
-- **2026-10-18** Scenario rows use `FIRScenarioClassRow` (`Stencil`, `ClassName`,
-  `DeltaTFromAmbient`, `Emissivity`). The Phase 3 solar and thermal-inertia fields are
-  added when those terms land, accepting one CSV re-import and test extension then rather
-  than committing unused columns now.
-- **2026-10-18** `ProviderMode` is a hard switch (0 stencil, 1 material, 2 zero-touch) in
-  Phase 2; material-authored surfaces override the stencil result in the post-process.
-  Blending modes are deferred.
-- **2026-10-18** The custom depth-stencil pass with stencil is enabled project-wide in
-  `Config/DefaultEngine.ini` (`r.CustomDepth=3`) for the stencil provider.
-- **2026-10-18** The engine-backed pre-push gate takes the engine location from a
-  git-ignored `.env` (`UE_ROOT`) sourced by `scripts/ci/engine_gate.sh`, with a committed
-  `.env.example`; concrete machine paths stay out of version control (see `standards.md`).
+- **2026-10-11** Temperature provider: stencil-class (default) and material-authored
+  (override), with a zero-touch fallback. The filter consumes one apparent-temperature input,
+  so providers are swappable.
+- **2026-10-11** Target engine: UE 5.5 or newer.
+- **2026-10-11** Documentation lives as markdown in the repository under `docs/`.
+- **2026-10-11** Distance effects are range-agnostic, driven by `beta` and `R_ref`.
+- **2026-10-11** Stencil classes are grouped into swappable scenario profiles; classes 4 and
+  5 keep stable IDs; class 0 is the default background.
+- **2026-10-11** Time of day is modeled by three stateless terms: ambient as master dial,
+  instantaneous solar loading, and an analytic diurnal lag. Stateful transient heat
+  simulation is out of scope.
+- **2026-10-11** Cloud cover is one scalar, `f_cloud = 1 - CloudCover`, scaling both solar
+  terms.
+- **2026-10-13** Data and assets are text-first; binary assets are thin and validated by
+  load-and-assert tests. The Material Parameter Collection registers names only;
+  authoritative values are C++ defaults. (Amended 2026-10-20: the collection holds world
+  parameters only.)
+- **2026-10-13** Scenario profiles are committed CSVs imported into DataTables.
+- **2026-10-13** Functional tests use a dedicated committed map; the demo map stays local.
+- **2026-10-18** Phase 2 ships the forest profile only; the data path stays profile-generic.
+- **2026-10-18** The class lookup is a runtime `N x 1` RGBA 16-bit float texture bound on a
+  dynamic material instance, not an MPC array. (Amended 2026-10-20: built and owned by the
+  world environment and shared by all sensors.)
+- **2026-10-18** Scenario rows use `FIRScenarioClassRow`; solar and inertia fields are added
+  with the time-of-day terms.
+- **2026-10-18** `ProviderMode` is a hard switch; material-authored surfaces override the
+  stencil result per pixel. Blending is deferred.
+- **2026-10-18** Custom depth-stencil with stencil is enabled project-wide
+  (`r.CustomDepth=3`).
+- **2026-10-18** The engine gate takes the engine location from a git-ignored `.env` file.
+  (Superseded 2026-10-20 by engine discovery, section 8.2.)
+- **2026-10-20** Roadmap revised. Phase 2 closed after the stencil provider. The pipeline
+  refactor (Phase 3), the verification gate (Phase 4), and recording (Phase 5) precede the
+  remaining providers and the physics, because those build on the two-stage pipeline.
+- **2026-10-20** Two-stage pipeline: stage 1 computes the scene signal at render
+  resolution; stage 2 applies sensor effects at detector resolution. Rationale:
+  supersampling, detector-resolution effects, gain-control reductions, and radiometric
+  export all require the split.
+- **2026-10-20** Stage 1 carries the temperature offset from ambient, not absolute
+  temperature, to stay within 16-bit float precision of the post-processing chain;
+  absolute temperature and noise are computed in stage 2 at 32-bit precision.
+- **2026-10-20** Captures use trimmed show flags (lighting off), fixed exposure, no bloom,
+  the "Replacing the Tonemapper" location, `SCS_FinalColorHDR`, scene-texture extent
+  exclusion, and per-sensor runtime targets.
+- **2026-10-20** Each sensor has its own frame rate and captures only when its frame index
+  advances; the output holds between frames.
+- **2026-10-20** Noise uses the PCG integer hash seeded by detector, frame index, and seed.
+  NETD is a Gaussian standard deviation in kelvin. Rationale: determinism, and the precision
+  loss of the float hash at high detector coordinates and long run times.
+- **2026-10-20** Recording uses an engine custom time step and an asynchronous disk sink on
+  the sensor capture path, with Level Sequences (authored or Take Recorder) as the replay
+  format. Movie Render Queue is not used; it remains a future option (section 6.6).
+- **2026-10-20** Outputs: PNG display, 32-bit float EXR radiometric frames with class IDs,
+  per-frame CSV metadata, and a JSON manifest; video encoding through an external encoder
+  configured in plugin settings.
+- **2026-10-20** World parameters on `AIRThermalEnvironment` and `MPC_IRWorld`; sensor
+  parameters per sensor. Supersedes the single-collection control surface.
+- **2026-10-20** Every parameter has one validated setter, is Sequencer-animatable, and has
+  optional Enhanced Input bindings.
+- **2026-10-20** Settings use `UDeveloperSettings` and the engine configuration hierarchy;
+  scripts discover the engine from the project's engine association; environment variables
+  are optional overrides only.
+- **2026-10-20** Sensor presets come from datasheets as committed CSV; fidelity presets set
+  the supersample factor independently.
+- **2026-10-20** Detector integration averages temperature until the radiometric model
+  exists, then radiance, reproducing sub-pixel hot-target dominance.
+- **2026-10-20** New types use the `IR` prefix; `AInfraredSensor` and `FInfraredSensorMath`
+  keep their names.

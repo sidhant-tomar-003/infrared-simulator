@@ -15,9 +15,9 @@ enum class EIRProviderMode : uint8
 
 /**
  * One stencil class in a scenario profile. Authored as a committed CSV and imported into a
- * DataTable; the CSV is the source of truth (docs/design.md sections 3.1 and 11). Phase 2
- * carries delta-T and emissivity; the solar and thermal-inertia fields arrive in Phase 3
- * (docs/design.md section 3.5).
+ * DataTable; the CSV is the source of truth (docs/design.md sections 3.2 and 13). The row
+ * carries delta-T and emissivity; the solar and thermal-inertia fields arrive with the
+ * time-of-day terms (docs/design.md section 3.5).
  */
 USTRUCT(BlueprintType)
 struct FIRScenarioClassRow : public FTableRowBase
@@ -36,7 +36,7 @@ struct FIRScenarioClassRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Scenario")
 	float DeltaTFromAmbient = 0.0f;
 
-	/** Surface emissivity in [0,1]. Carried in Phase 2; consumed by the Phase 3 radiance stage. */
+	/** Surface emissivity in [0,1]. Carried now; consumed by the radiance stage (docs/design.md section 3.6). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Scenario", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float Emissivity = 1.0f;
 };
@@ -51,7 +51,7 @@ struct FIRScenarioProfile
 	/**
      * Pack class rows into a dense per-stencil lookup. The output is indexed by stencil value
      * (index i is stencil i), sized to (max stencil + 1). Each entry is
-     * (DeltaTFromAmbient, Emissivity, 0, 0); the B and A channels are reserved for Phase 3.
+     * (DeltaTFromAmbient, Emissivity, 0, 0); the B and A channels are reserved for the time-of-day terms.
      * Indices with no row default to the stencil-0 background row when present, else zero, so a
      * gap in the class numbering still reads as background rather than undefined. Rows with a
      * negative stencil are skipped. An empty input yields an empty lookup.

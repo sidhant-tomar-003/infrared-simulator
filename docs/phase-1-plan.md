@@ -3,6 +3,10 @@
 Companion to `requirements.md` (section 5, Phase 1) and `design.md`. This plan is the
 concrete build order for the first runnable slice. It targets UE 5.5+.
 
+This is a historical as-built record. Phase numbers and requirement IDs in it predate the
+2026-10-20 revision of `requirements.md` (see its revision log); the current architecture
+is in `design.md`.
+
 ## 1. Scope and what Phase 1 is not
 
 Phase 1 delivers the end-to-end IR rendering *pipeline shell*: capture a camera view

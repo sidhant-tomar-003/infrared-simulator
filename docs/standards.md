@@ -6,7 +6,7 @@ CI jobs, and the local Git hooks. Each check lists what it verifies and how to r
 failure.
 
 The engine-free checks described here are the current gate (CI section 1-2 of
-`ci-plan.md`). The engine-backed build and tests are deferred to the Phase 2 pre-push
+`ci-plan.md`). The engine-backed build and tests are deferred to the Phase 4 pre-push
 gate and are documented in the last section.
 
 ## C++ formatting
@@ -46,11 +46,16 @@ Type prefixes follow Epic's standard:
 | Boolean variable                         | `b`    | `bCaptureEveryFrame` |
 | Everything else                          | none   | PascalCase         |
 
+Plugin types add `IR` after the Unreal type prefix (for example `UIRSensorComponent`,
+`FIRScenarioClassRow`). `AInfraredSensor` and `FInfraredSensorMath` predate the rule and
+keep their names. Assets use the `DT_`, `M_`, `MF_`, `MPC_`, `RT_`, `WBP_`, `IMC_`, and
+`IA_` prefixes.
+
 Enforcement is layered, because no engine-free tool verifies identifier naming:
 
 - The **Unreal Header Tool** enforces prefixes on reflected types (`UCLASS`, `USTRUCT`,
   `UENUM`, `UINTERFACE`) at compile time and errors the build on a mismatch. This runs in
-  the Phase 2 pre-push gate (and the compile step of any engine-backed CI later), not in
+  the Phase 4 pre-push gate (and the compile step of any engine-backed CI later), not in
   the current engine-free checks.
 - Non-reflected classes, the `b`/`T`/`S` prefixes, and general PascalCase are covered by
   review against this table.
@@ -105,6 +110,14 @@ A raw asset committed before LFS tracking is fixed by migrating it into LFS
 Only the plugin's own `Content/` is tracked. The project-level `Content/` and the
 demo/test map are untracked (see `.gitignore`).
 
+## Configuration and machine-local values
+
+Shared settings are committed ini sections written through `UDeveloperSettings` classes.
+Machine-specific values (the engine install, the encoder executable) are never committed:
+the engine is discovered from the project's engine association, editor-side paths are
+per-user settings under `Saved/Config`, and environment variables (`UE_ROOT`,
+`CLANG_FORMAT`) serve only as optional overrides. See `design.md` section 8.
+
 ## Markdown
 
 Markdown is linted with markdownlint-cli2 (`.markdownlint-cli2.yaml`). The default rule
@@ -138,7 +151,7 @@ with `git config core.hooksPath scripts/hooks`.
 - `pre-commit` runs clang-format on staged C/C++ and the LFS check on the staged index. It
   blocks malformed commits before they are created.
 - `pre-push` runs clang-format on all tracked C/C++ and the full LFS check, then delegates
-  to `git lfs pre-push` to upload objects. The Phase 2 engine gate is appended here.
+  to `git lfs pre-push` to upload objects. The Phase 4 engine gate is appended here.
 - `post-checkout`, `post-commit`, `post-merge` are Git LFS passthroughs. They exist
   because `core.hooksPath` bypasses the stock LFS hooks that `git lfs install` writes into
   `.git/hooks`; re-delegating keeps LFS smudge/upload behavior intact.
@@ -157,7 +170,7 @@ clone.
 | `git commit`                       | `pre-commit`: clang-format on staged C/C++, LFS integrity on the staged index. Then `post-commit` (LFS passthrough). |
 | `git checkout` / branch switch     | `post-checkout` (LFS passthrough).                                              |
 | `git merge` / `git pull`           | `post-merge` (LFS passthrough).                                                 |
-| `git push`                         | `pre-push`: clang-format on all tracked C/C++, full LFS integrity, then `git lfs pre-push`. Phase 2 appends the engine build and tests. |
+| `git push`                         | `pre-push`: clang-format on all tracked C/C++, full LFS integrity, then `git lfs pre-push`. Phase 4 appends the engine build and tests. |
 | Pull request opened / pushed to / reopened, targeting `main` | All five CI jobs: `clang-format`, `editorconfig`, `lfs-integrity`, `markdownlint`, `conventional-commit`. |
 | Push to `main` (for example a merge landing) | Four CI jobs; `conventional-commit` is skipped (it is guarded to pull-request events). |
 | Push to any other branch with no open pull request | No CI runs. |
@@ -190,16 +203,16 @@ with a new pointer).
   never downloaded), lint any changed Markdown, and check the pull request title. On the Free
   plan these are advisory.
 
-Not verified by any of the above, and deferred to the Phase 2 engine-backed `pre-push` gate:
+Not verified by any of the above, and deferred to the Phase 4 engine-backed `pre-push` gate:
 
 - The new C++ is not compiled, so a build break passes every current check.
 - Unreal naming prefixes on any new reflected types (`UCLASS`/`USTRUCT`) are not checked;
-  the Unreal Header Tool enforces them at compile time, which is the Phase 2 build step.
+  the Unreal Header Tool enforces them at compile time, which is the Phase 4 build step.
 - The `.uasset` is validated only as a well-formed pointer. Its contents are not inspected,
   so a property change that breaks a parameter binding, or drifts from the committed text
   values in `asset-reference.md`, is not caught here. The load-and-assert asset tests in the
-  Phase 2 gate cover exactly that.
-- The math unit tests (`InfraredSensor.Math.*`) do not run.
+  Phase 4 gate cover exactly that.
+- The unit tests (`InfraredSensor.*`) do not run.
 
 The current layer gates form: formatting, LFS integrity, whitespace, pull-request naming,
 and documentation. It does not yet verify that the code builds or that a binary asset's
@@ -209,30 +222,30 @@ contents are correct.
 
 Recommended required status checks on `main`: `clang-format`, `editorconfig`,
 `lfs-integrity`, `markdownlint`, `conventional-commit`. The deferred engine-backed job is
-added to this list in Phase 2, when a self-hosted runner exists.
+added to this list once a self-hosted runner exists.
 
 Required status checks on a private repository need a paid plan (GitHub Pro, Team, or
 Enterprise); they are not available on the Free plan. Until the repository is public or
 the plan changes, branch protection is not enforced on the remote, CI status is advisory,
 and the local hooks are the operative gate.
 
-## Phase 2: engine-backed gate
+## Engine-backed gate (Phase 4)
 
-Deferred to Phase 2 because the checks require the provider assets and scenario
-DataTables to exist first. Using the locally installed UE 5.5, the `pre-push` hook will,
-at the marked seam:
+Scheduled for Phase 4, directly after the pipeline refactor, so the load-and-assert checks
+target the refactored assets (`asset-reference.md` section 8). Using the locally installed
+UE 5.5, the `pre-push` hook will, at the marked seam:
 
 1. compile the editor target (`Build.bat InfraredSimulatorEditor Win64 Development`),
-2. run the math unit tests (`Automation RunTests InfraredSensor`),
+2. run the unit tests (`Automation RunTests InfraredSensor`),
 3. run the load-and-assert asset-consistency tests (binary assets against their committed
    text values).
 
 The three steps live in a shared `scripts/ci/engine_gate.sh`, invoked by the `pre-push`
 hook at its marked seam (the same shared-script pattern as the engine-free checks). The
-engine location is machine-local and is not committed: the script sources a git-ignored
-`.env` at the repository root for `UE_ROOT` (falling back to an exported `UE_ROOT`
-environment variable), and a committed `.env.example` documents the expected keys. The
-same `.env` can hold `CLANG_FORMAT`, so local paths live in one place.
+engine location is machine-local and is never committed: the script resolves it from
+`EngineAssociation` in `InfraredSimulator.uproject` through the engine's registry entries,
+and an exported `UE_ROOT` overrides discovery (`design.md` section 8.2). No
+repository-level environment file is used.
 
 A self-hosted GitHub Actions runner with UE 5.5 moves these server-side later, reported as
 a required status check. See `ci-plan.md` sections 2 and 4.
