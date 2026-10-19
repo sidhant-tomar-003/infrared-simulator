@@ -56,7 +56,8 @@ the binary asset is the thin, validated import. See `design.md` sections 3.5 and
 ### DT_Scenario_Forest (DataTable)
 
 - Row struct: `FIRScenarioClassRow` (`Stencil : int32`, `ClassName : FName`,
-  `DeltaTFromAmbient : float`, `Emissivity : float`).
+  `DeltaTFromAmbient : float`, `Emissivity : float`). The editor row-struct picker lists this as `IRScenarioClassRow`
+  (Unreal strips the leading `F` prefix); it is the same type.
 - Source of truth: the committed CSV
   `Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`. The `.uasset` is a generated
   import; a load-and-assert test parses the CSV and asserts the DataTable rows match it.
@@ -67,8 +68,10 @@ the binary asset is the thin, validated import. See `design.md` sections 3.5 and
 ### MPC_IRSensor (additions)
 
 - New scalar parameters registered this phase: `ProviderMode` (0 stencil, 1 material,
-  2 zero-touch) and `AmbientTemp`. Authoritative values are the `AInfraredSensor` C++
-  defaults, written to the collection each tick, as with the Phase 1 scalars.
+  2 zero-touch), `AmbientTemp`, and the interim `ThermalSpan`. Authoritative values are the `AInfraredSensor` C++
+  defaults, written to the collection each tick, as with the Phase 1 scalars:
+  `ProviderMode = 0` (Stencil), `AmbientTemp = 15.0`, `ThermalSpan = 60.0`. The stored asset
+  defaults mirror these but are not authoritative.
 
 ### Runtime class lookup texture (not committed)
 
@@ -80,7 +83,9 @@ the binary asset is the thin, validated import. See `design.md` sections 3.5 and
 ### M_IRPostProcess (changes)
 
 - Gains a Custom Stencil `SceneTexture` input, a class-lookup `Texture Object` parameter
-  with sampler, and `ProviderMode` / `AmbientTemp` / `NumClasses` inputs. All added IR
+  with sampler, and `ProviderMode` / `AmbientTemp` / `ThermalSpan` (from the MPC) and `NumClasses` (from
+  the material instance) inputs. The `NumClasses` material default is `0`, so the material
+  falls back to luminance when no sensor actor drives it. All added IR
   math stays in `IRPostProcess.ush`; the graph remains a thin wrapper.
 
 ### Material-authored base layer (new asset)
@@ -98,7 +103,7 @@ the binary asset is the thin, validated import. See `design.md` sections 3.5 and
 
 - `DT_Scenario_Forest`: loads; row struct is `FIRScenarioClassRow`; rows equal
   `ScenarioForest.csv`.
-- `MPC_IRSensor`: additionally exposes `ProviderMode` and `AmbientTemp`.
+- `MPC_IRSensor`: additionally exposes `ProviderMode`, `AmbientTemp`, and `ThermalSpan`.
 - `M_IRPostProcess`: still Post Process domain; references `MPC_IRSensor`; compiles.
 
 ## Validation tests and setup (the irreducibly-visual guard)

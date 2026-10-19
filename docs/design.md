@@ -216,8 +216,9 @@ phases build against them:
   background class, so an untagged scene still reads as sensible terrain.
 - **Interim display mapping.** Radiance (Stefan-Boltzmann) and the emissivity-weighted
   mapping are Phase 3. In Phase 2 the apparent temperature `T = AmbientTemp + DeltaT`
-  feeds the existing grade/AGC path (Gain, Level) as a provisional linear stand-in for
-  radiance. `Emissivity` is authored and carried in the lookup texture in Phase 2 but is
+  is mapped to display relative to ambient through an interim `ThermalSpan` scalar (ambient
+  reads mid-gray, and +/- `ThermalSpan`/2 fills the range), then graded by the existing
+  `Gain` and `Level`, as a provisional stand-in for radiance. `Emissivity` is authored and carried in the lookup texture in Phase 2 but is
   not consumed until the Phase 3 radiance stage.
 
 ## 4. Radiometry and range model
@@ -321,7 +322,7 @@ parameter values. No distance constant is baked into the material.
 `ClassLUT` is populated from the active scenario profile (section 3.1); the profile
 itself is a data asset selected on the sensor actor, not an MPC scalar. This table is
 the target schema across all phases; the Phase 1 subset is `Time`, `NETD`,
-`PaletteIndex`, `Gain`, `Level`. Phase 2 adds `ProviderMode` and `AmbientTemp` as live scalars, and
+`PaletteIndex`, `Gain`, `Level`. Phase 2 adds `ProviderMode`, `AmbientTemp`, and the interim `ThermalSpan` as live scalars, and
 transports `ClassLUT` as a runtime lookup texture on a per-capture material instance
 rather than as MPC entries (section 3.5). The MPC asset only registers parameter names; the
 authoritative runtime values are the C++ actor defaults (see `asset-reference.md`),

@@ -1,0 +1,8 @@
+Name,Stencil,ClassName,DeltaTFromAmbient,Emissivity
+Class0_Background,0,DryGrassyTerrain,6.0,0.92
+Class1_Foliage,1,FoliageCanopy,0.0,0.96
+Class2_Soil,2,BareSoilRock,4.0,0.90
+Class3_Water,3,Water,-3.0,0.96
+Class4_WarmBody,4,WarmBody,12.0,0.98
+Class5_Hotspot,5,HotspotFire,80.0,0.90
+Class6_Metal,6,ManMadeMetal,2.0,0.20
