@@ -13,6 +13,7 @@ are authoritative; read them before changing anything.
 - `docs/requirements.md` - scope, functional and non-functional requirements, roadmap.
 - `docs/design.md` - architecture, thermal/sensor model, MPC schema, plugin layout.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes.
+- `docs/phase-3-plan.md` - Phase 3 checkpoint plan and status.
 - `docs/ci-plan.md` - CI/CD plan.
 - `docs/standards.md` - coding, commit, LFS, and CI conventions with the per-check reference.
 - `docs/asset-reference.md` - as-built configuration of the binary assets.

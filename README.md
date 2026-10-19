@@ -31,6 +31,7 @@ implemented. Phase 3 (pipeline refactor and runtime control) is next. The roadma
 - `docs/requirements.md` - scope, functional and non-functional requirements, roadmap, acceptance criteria.
 - `docs/design.md` - architecture, the thermal and sensor model, recording, parameters, performance, plugin layout.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes (historical).
+- `docs/phase-3-plan.md` - Phase 3 checkpoint plan and status.
 - `docs/ci-plan.md` - CI/CD plan.
 - `docs/standards.md` - coding, commit, LFS, and CI conventions and the per-check reference.
 - `docs/asset-reference.md` - as-built configuration of the binary assets.

@@ -62,7 +62,8 @@ palette applied. The two-stage split removes these limits.
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow` | Struct | Sensor preset rows. | Planned (Phase 3) |
 | `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Planned (shared Phase 3, recording and local settings Phase 5) |
-| `FInfraredSensorMath` and pure helpers | Structs | Stateless math mirrored by the shaders, unit-tested. | Built (Phase 1), extended from Phase 3 |
+| `FInfraredSensorMath` | Struct | FOV, grade, and palette math, unit-tested. | Built (Phase 1) |
+| `FIRNoise`, `FIRTiming`, `FIRSampling`, `FIRParamRange` (`IRMath.h`) | Structs | Noise hash and Gaussian, frame index, detector integration blocks and render-pixel cap, parameter clamping. Mirrored by `IRCommon.ush`, unit-tested. | Built (Phase 3, checkpoint 1) |
 
 New types use the `IR` prefix. `AInfraredSensor` and `FInfraredSensorMath` keep their names
 so placed actors and existing references stay valid.
@@ -350,7 +351,11 @@ angular through the FOV, growing with normalized range `r`.
   Olano (2020). Integer hashing removes the precision loss of the as-built float hash,
   whose first step `frac(P * 345.45)` keeps about 32 distinct values at detector x = 1280
   and about 8 after one hour of accumulated time. The same frame index and seed always
-  reproduce the same noise. NETD default: 0.05 K. The as-built `NETD` is a uniform
+  reproduce the same noise. The shader receives the frame index and seed as floats, exact
+  below 2^24, so both are reduced modulo 2^24 on the CPU and the GPU alike; the noise
+  pattern therefore repeats after 2^24 frames (about 6.5 days at 30 Hz). The hash and the
+  Gaussian are implemented in `IRMath.h` (`FIRNoise`) and mirrored exactly by
+  `IRCommon.ush`. NETD default: 0.05 K. The as-built `NETD` is a uniform
   amplitude in display units; Phase 3 replaces it.
 - **Fixed pattern.** A per-detector offset and gain from the hash of (x, y, sensor seed),
   independent of frame index. Drift is a function of simulation time (Phase 8).
@@ -396,7 +401,9 @@ Status: Planned (Phase 3).
 
 `UIRSimClockSubsystem` holds the simulation time in double precision. In realtime mode it
 advances by the world's delta time. Each sensor's frame index is
-`floor(SimTime * FrameRateHz)`. A sensor captures and runs stage 2 only when its frame index
+`floor(SimTime * FrameRateHz + 0.001)` (`FIRTiming::FrameIndex`). The 0.001-frame tolerance
+absorbs floating-point error in accumulated time, which would otherwise repeat one index and
+skip the next at a frame boundary. A sensor captures and runs stage 2 only when its frame index
 advances, and holds its last frame otherwise. The image therefore updates at the sensor's
 rate, as a real camera's does, whatever the render rate, and at render rates above the
 sensor rate the capture cost drops proportionally. In realtime mode, when the render rate
@@ -538,7 +545,7 @@ material instances (FR-28). Defaults are the C++ initializers (NFR-8).
 | `Zoom`, `ZoomMin`, `ZoomMax` | ratio | 1, 1, 10 | Built (1) |
 | `ProviderMode` | stencil, material, zero-touch | stencil | Built (2) |
 | `NETD` | K, 0 to 1 | 0.05 | Built (1, display units), K in 3 |
-| `NoiseSeed` | int32 | 0 | 3 |
+| `NoiseSeed` | 0 to 2^24 - 1 | 0 | 3 |
 | `Gain`, `Level` | ratio, offset | 1, 0 | Built (1) |
 | `ThermalSpan` | K, 0.01 or more (interim) | 60 | Built (2) |
 | `Palette` | white-hot, black-hot, ironbow | white-hot | Built (1, index), enum in 3 |
@@ -693,19 +700,20 @@ section 10.1.
 
 ## 12. Plugin layout
 
-Built (Phases 1 and 2):
+Built (Phases 1 and 2, and Phase 3 so far):
 
 ```
 Plugins/InfraredSensor/
   InfraredSensor.uplugin
   Data/Scenarios/ScenarioForest.csv
-  Shaders/IRPostProcess.ush
+  Shaders/IRPostProcess.ush, IRCommon.ush
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
-              InfraredScenarioTypes.h
+              InfraredScenarioTypes.h, IRMath.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp,
-              Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp
+              Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
+              Tests/IRMathTests.cpp
   Content/
     MPC_IRSensor, M_IRPostProcess, RT_IRSensor, WBP_IRDisplay,
     Scenarios/ScenarioForest
@@ -714,8 +722,8 @@ Plugins/InfraredSensor/
 Planned:
 
 - `Data/Sensors/SensorPresets.csv` (Phase 3).
-- `Shaders/IRCommon.ush` (PCG hash, encoding), `IRSignal.ush` (stage 1), `IRSensor.ush`
-  (stage 2), replacing `IRPostProcess.ush` (Phase 3).
+- `Shaders/IRSignal.ush` (stage 1) and `IRSensor.ush` (stage 2), replacing
+  `IRPostProcess.ush` (Phase 3).
 - Source: `IRSensorComponent`, `IRThermalEnvironment`, `IRSimClockSubsystem`,
   `IRSensorTypes` (presets, frame structs), `IRFrameSink`, `IRDisplaySink` (Phase 3);
   `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorSettings` (Phase 5).
