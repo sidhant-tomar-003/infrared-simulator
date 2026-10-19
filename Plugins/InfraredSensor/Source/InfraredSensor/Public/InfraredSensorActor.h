@@ -19,10 +19,10 @@ class UTexture2D;
  * post-process material and runtime parameters pushed to a Material Parameter Collection.
  * Resolution and zoom are parameters; no dimensions or distances are hardcoded.
  *
- * Phase 2 adds the stencil-class provider: a scenario profile (a DataTable of
+ * Stencil-class provider (Phase 2): a scenario profile (a DataTable of
  * FIRScenarioClassRow) is packed into a per-class lookup texture and bound to a dynamic
  * instance of the post-process material, which maps Custom Stencil to apparent temperature.
- * See docs/design.md section 3.5.
+ * See docs/design.md section 3.2.
  */
 UCLASS()
 class INFRAREDSENSOR_API AInfraredSensor : public AActor
@@ -108,8 +108,8 @@ protected:
 
 	/**
      * Interim display span in degrees mapped across the output range in stencil mode: ambient
-     * reads mid-gray and +/- ThermalSpan/2 fills the range. Provisional stand-in for the Phase 3
-     * Stefan-Boltzmann radiance mapping and AGC (docs/design.md section 3.5).
+     * reads mid-gray and +/- ThermalSpan/2 fills the range. Provisional stand-in for the
+     * radiance mapping and gain control (docs/design.md section 4.6).
      */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Provider", meta = (ClampMin = "0.01"))
 	float ThermalSpan = 60.0f;

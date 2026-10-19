@@ -37,7 +37,7 @@ reflection changes.
 
 ## Test
 
-Automation unit tests (`InfraredSensor.Math.*`) run from the editor
+Automation unit tests (`InfraredSensor.*`) run from the editor
 (Tools > Test Automation). The headless form below is the intended command, verified
 by the pre-push hook / CI (see `docs/ci-plan.md`):
 

@@ -24,7 +24,7 @@ development with C++" workload; the pinned version is recorded in `docs/standard
 | Hook            | Runs                                                              |
 | --------------- | ----------------------------------------------------------------- |
 | `pre-commit`    | clang-format on staged C/C++, LFS integrity on the staged index.  |
-| `pre-push`      | clang-format on all tracked C/C++, LFS integrity, then LFS upload. Phase 2 appends the engine build and tests. |
+| `pre-push`      | clang-format on all tracked C/C++, LFS integrity, then LFS upload. Phase 4 appends the engine build and tests. |
 | `post-checkout` | Git LFS passthrough.                                              |
 | `post-commit`   | Git LFS passthrough.                                              |
 | `post-merge`    | Git LFS passthrough.                                              |

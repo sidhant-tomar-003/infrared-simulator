@@ -2,206 +2,449 @@
 
 ## 1. Overview
 
-Simulate an infrared / thermal sensor in Unreal Engine 5.5+ as a modular
-post-process filter. The filter consumes a rendered scene plus scene depth and
-produces a thermal image that behaves like a real long-wave IR (LWIR) camera:
-objects read by apparent temperature, distant features wash toward ambient, and
-the image carries sensor artefacts (noise, blur, limited range) that are fully
-parameterized.
+The `InfraredSensor` plugin simulates a long-wave infrared (LWIR, 8 to 14 µm) thermal
+sensor in Unreal Engine 5.5 or newer. It converts a rendered scene and its depth into a
+thermal image that behaves like a real uncooled microbolometer camera: objects read by
+apparent temperature, distant features wash toward the atmospheric path radiance, and
+the image carries parameterized sensor artefacts (noise, blur, limited range, detector
+response).
 
-### Primary use cases
+The simulator runs in two modes:
 
-- UAV wildfire detection: spot hot pixels and heat gradients against a cool forest
-  canopy from altitude.
-- Wildlife survey: warm bodies against a cooler background.
-- General sensor prototyping: dial a sensor from "cheap and short-ranged" to
-  "high-end and long-ranged" and compare.
+- **Live.** Interactive preview at a reduced fidelity, for flying, framing, and tuning
+  parameters.
+- **Recorded.** Replay of a recorded or authored flight, rendered at fixed simulation time
+  steps independent of real-time performance, at full fidelity, to display video and
+  radiometric data with per-frame metadata.
+
+### 1.1 Use cases
+
+- **UAV wildfire detection.** Hot pixels and heat gradients against a cool canopy from
+  altitude, including fires smaller than one detector footprint.
+- **Wildlife survey.** Warm bodies against a cooler background.
+- **Sensor prototyping.** Two or more sensors with different specifications observe the
+  same scene at the same time, for example a low-cost short-range sensor and a high-end
+  long-range sensor.
+- **Dataset generation.** Recorded sequences with per-frame sensor pose, sensor settings,
+  radiometric values, and per-pixel class labels, usable for detection research.
+
+### 1.2 Reference sensors
+
+Fidelity targets and default parameters are anchored to production uncooled LWIR cameras:
+
+| Sensor | Format | Pixel pitch | Frame rate | Thermal sensitivity | Horizontal FOV |
+| --- | --- | --- | --- | --- | --- |
+| Teledyne FLIR Lepton 3.5 | 160×120 | 12 µm | 8.7 Hz | <50 mK | 57° |
+| Teledyne FLIR Boson+ 640 | 640×512 | 12 µm | 60 Hz (30 Hz selectable) | <20 to <50 mK by grade | 8° to 95° by lens |
+| DJI Zenmuse H30T (thermal) | 1280×1024 | 12 µm | 30 Hz | ≤50 mK at f/1.0 | about 36° (45.2° diagonal) |
+
+Microbolometer response is limited by a thermal time constant of 8 to 12 ms, and
+operation far above 30 frames per second offers little benefit for uncooled detectors.
+The simulator therefore targets detector formats up to 1280×1024 and sensor frame rates
+up to 30 Hz by default; 60 Hz is permitted.
+
+### 1.3 Reference hardware
+
+Performance requirements are stated against a development laptop: AMD Ryzen 7 7840HS
+with an NVIDIA GeForce RTX 4060 Laptop GPU (8 GB). The laptop GPU's power limit varies by
+laptop model, so measured figures record the power mode used.
 
 ## 2. Functional requirements
 
-### 2.1 Capture and framing
+### 2.1 Sensor and capture
 
-- **FR-1** Render the sensor view through a `SceneCaptureComponent2D` into a render
-  target whose resolution is a parameter (default 640x480), not a constant.
-- **FR-2** Drive field of view from zoom: `FOV = base_FOV / zoom_factor`. Support a
-  zoom range of at least 1x to 10x, parameterized so the range itself is not fixed.
-- **FR-3** Expose the sensor as a reusable actor/component that can be attached to
-  any camera rig, including a future UAV pawn.
+- **FR-1 (sensor component).** The sensor is a reusable component that attaches to any
+  rig, including a UAV pawn, with an actor wrapper for direct placement in a level.
+- **FR-2 (detector format).** Detector resolution is a parameter (default 640×512). No
+  resolution constant appears in the model.
+- **FR-3 (zoom).** Field of view follows `FOV = BaseFOV / Zoom` over a parameterized zoom
+  range of at least 1x to 10x. `BaseFOV` is the horizontal field of view, matching lens
+  datasheets.
+- **FR-4 (multiple sensors).** Any number of sensors operate in one world at the same
+  time, each with independent parameters, render targets, and outputs. World conditions
+  (ambient, scenario, time of day, sun, cloud) are shared by all sensors.
+- **FR-5 (detector integration).** The scene is rendered at `k` times the detector
+  resolution (supersample factor `k >= 1`, a parameter) and integrated over each detector
+  footprint before sensor effects apply, so sub-detector features contribute in
+  proportion to their area. Once the radiometric model exists (FR-12), integration is
+  performed on radiance, which reproduces the dominance of small hot targets in a mixed
+  pixel.
+- **FR-6 (sensor frame rate).** Each sensor produces frames at its own frame rate (a
+  parameter, default 30 Hz), independent of the engine render rate. Between sensor frames
+  the output holds the last frame.
 
 ### 2.2 Thermal signal (temperature providers)
 
-The filter reads a single normalized "apparent temperature" per pixel. How that
-value is produced is pluggable. Two providers are required:
+The scene signal is a per-pixel apparent temperature produced by a pluggable provider.
+Downstream stages do not depend on which provider produced the value.
 
-- **FR-4 (stencil-class provider, default).** Objects are tagged with a Custom
-  Stencil class (for example: foliage, terrain, water, warm body, hotspot/fire,
-  man-made metal). Each class maps through a lookup table to an apparent temperature
-  expressed relative to ambient, plus an emissivity. Light authoring, stays modular.
-- **FR-5 (material-authored provider, override).** Materials that opt in output
-  their own authored temperature via a shared base layer and a global "thermal mode"
-  switch. Used where per-material or intra-mesh detail matters. Overrides the stencil
-  class for tagged surfaces.
-- **FR-5a (scenario profiles).** The stencil-class lookup table is grouped into
-  selectable scenario profiles, each a dictionary defining the per-class
-  temperatures and emissivities for a mission type. At minimum: forest/wildland
-  (default), urban/earthquake relief, and flood/sea rescue. Each profile sets the
-  default background class used for untagged (stencil 0) surfaces. The warm-body and
-  hotspot/fire classes keep stable stencil IDs across all profiles so detection
-  targets stay consistent. Profiles are swappable at runtime and adding a scenario
-  means adding a profile asset, not changing the material. Phase 2 authors only the
-  forest / wildland profile; the urban/earthquake and flood/sea-rescue profiles remain
-  required but are deferred until after the radiometry and time-of-day phase, when the
-  class values can be tuned against real parameters and test maps. The data path is
-  profile-generic, so adding them is a data task, not a rework.
-- **FR-6 (zero-touch fallback).** When no stencil tagging or profile is in use and a
-  surface has no authored temperature, derive a coarse apparent temperature from the
-  GBuffer so the filter still produces output on an untouched scene. Lowest fidelity.
-- **FR-7** Ambient temperature is a single global parameter. All class and material
-  temperatures are expressed relative to it, so changing ambient shifts the whole
-  scene coherently.
+- **FR-7 (stencil-class provider, default).** Surfaces tagged with a Custom Stencil class
+  map through a lookup table to an apparent temperature offset from ambient and an
+  emissivity. Untagged surfaces read class 0.
+- **FR-8 (scenario profiles).** The class lookup table is grouped into selectable scenario
+  profiles, authored as committed CSV and imported into DataTables. Each profile defines
+  the default background class 0. Classes 4 (warm body) and 5 (hotspot / fire) keep stable
+  IDs across profiles. Profiles are swappable at runtime. The forest / wildland profile is
+  shipped. The urban / earthquake relief and flood / sea rescue profiles remain required
+  and are authored after the radiometry and time-of-day phase, when class values can be
+  tuned against physical parameters and test maps.
+- **FR-9 (material-authored provider).** Materials that opt in author their own
+  temperature through a shared material function and a global thermal-mode switch, giving
+  per-material detail within one mesh (for example bark and leaves). Authored surfaces
+  override the stencil class per pixel. Authored materials are not required to keep their
+  normal appearance in the beauty view while thermal mode is active; a dual-appearance
+  shading-model switch is deferred.
+- **FR-10 (zero-touch fallback).** With no tagging or authoring, a coarse apparent
+  temperature is derived from the GBuffer so the sensor produces output on an untouched
+  scene. Lowest fidelity.
+- **FR-11 (ambient).** Ambient temperature is a single world parameter. Class and material
+  temperatures are expressed relative to it, so changing ambient shifts the whole scene
+  coherently.
 
-### 2.3 Radiometry and range
+### 2.3 Radiometry, range, and time of day
 
-- **FR-8** Convert apparent temperature to in-band radiance using a
-  Stefan-Boltzmann broadband approximation (`L proportional to emissivity * T^4`),
-  with the option to linearize around ambient for cheaper math.
-- **FR-9 (range-agnostic).** Model distance effects using scene depth, driven by
-  sensor range parameters rather than fixed distances:
-  - Atmospheric attenuation: transmittance `tau(d) = exp(-beta * d)`, blending the
-    object radiance toward a path/ambient radiance as range grows.
-  - Fidelity falloff scaled against a characteristic sensor range `R_ref`: contrast
-    loss, rising noise, and growing blur all increase with `d / R_ref`.
-  - By setting `beta` and `R_ref`, the same model represents a poor sensor that
-    loses usable fidelity past roughly ten metres and a high-end sensor usable to
-    kilometres. No distance is hardcoded.
-- **FR-9a (solar loading).** Apply directional solar heating on top of the base
-  apparent temperature: `dT_solar = S * k_solar_class * max(0, dot(N, L_sun))`,
-  using the world normal, a sun direction, a time-of-day solar-intensity scalar `S`,
-  and a per-class solar absorptivity. This produces sun-versus-shade differential and
-  sun-baked false hotspots, and yields thermal crossover as `S` approaches 0.
-- **FR-9b (diurnal thermal lag).** Model thermal inertia analytically (stateless) as
-  a per-class phase lag and amplitude derived from a thermal-mass parameter, so the
-  scene shows an afternoon temperature peak, heat retention in water and dense mass
-  overnight, and low-mass surfaces tracking air temperature, without any per-frame
-  state.
-- **FR-9c (time of day).** A single time-of-day control drives ambient temperature
-  and the solar-intensity scalar together, so moving through the day updates the
-  whole thermal scene coherently.
-- **FR-9d (cloud cover).** A single cloud-cover parameter in [0, 1] scales solar
-  heating (both the instantaneous term and the diurnal amplitude) via a factor
-  `f_cloud = 1 - CloudCover`, representing the average reduction in sun heating up to
-  that point in the day. Overcast correctly flattens the sun/shade differential.
-  Optionally splittable later into current versus accumulated cloudiness.
+- **FR-12 (radiance).** Apparent temperature converts to in-band radiance with a
+  Stefan-Boltzmann broadband approximation (`L proportional to emissivity * T^4`), with an
+  optional linearization around ambient. Radiometric math uses Kelvin.
+- **FR-13 (range-agnostic atmosphere and fidelity falloff).** Distance effects use scene
+  depth and sensor range parameters, never fixed distances:
+  - atmospheric transmittance `tau(d) = exp(-beta * d)` blends object radiance toward a
+    path radiance as range grows;
+  - contrast loss, noise growth, and blur growth scale with `d / R_ref`, where `R_ref` is a
+    characteristic sensor range;
+  - the same model represents a sensor that loses usable fidelity past about ten metres
+    and one usable to kilometres, through `beta` and `R_ref` alone.
+- **FR-14 (solar loading).** Directional solar heating
+  `dT_solar = S * k_solar_class * max(0, dot(N, L_sun))` applies on top of the base
+  apparent temperature, producing sun-versus-shade differential and sun-baked false
+  hotspots, with thermal crossover as `S` approaches 0.
+- **FR-15 (diurnal thermal lag).** Thermal inertia is modeled analytically (stateless) as a
+  per-class phase lag and amplitude derived from a thermal-mass parameter.
+- **FR-16 (time of day).** One time-of-day control drives ambient temperature and solar
+  intensity together. Time of day is driven by simulation time (FR-31), never by the wall
+  clock.
+- **FR-17 (cloud cover).** One cloud-cover parameter in [0, 1] scales both solar terms by
+  `f_cloud = 1 - CloudCover`. It can later be split into current versus accumulated
+  cloudiness.
 
 ### 2.4 Sensor effects
 
-- **FR-10** Temporal noise parameterized by a noise-equivalent temperature
-  difference (NETD) style control, generated per detector at sensor resolution.
-- **FR-11** Fixed-pattern noise (spatial, slowly varying or static per detector).
-- **FR-12** Optical/detector blur (an MTF-style Gaussian), with radius expressed in
-  texel or angular units so it is resolution-agnostic, and allowed to grow with
-  range per FR-9.
-- **FR-13** Optional artefacts: dead/hot pixels and vignetting, each toggleable.
+- **FR-18 (temporal noise).** Temporal noise is specified as NETD in Kelvin (the standard
+  deviation of the temporal noise expressed as temperature), with one sample per detector
+  per sensor frame. Noise is deterministic for a given detector, frame index, and seed.
+- **FR-19 (fixed-pattern noise).** Per-detector offset and gain variation, static or slowly
+  drifting. Drift is driven by simulation time.
+- **FR-20 (optical blur).** An MTF-style Gaussian blur with radius in texel or angular units,
+  growing with range per FR-13.
+- **FR-21 (detector response).** An optional first-order detector response with a thermal
+  time constant (8 to 12 ms class) produces motion smear. It is computed from the
+  simulation time step, never from the render frame time.
+- **FR-22 (artefacts).** Dead and hot pixels and vignetting, each toggleable.
 
-### 2.5 Tone mapping and display
+### 2.5 Display mapping
 
-- **FR-14** Automatic gain control (AGC): map the frame's radiance range to display
-  0..1, with manual gain/level override.
-- **FR-15** Palettes: white-hot, black-hot, and at least one false-colour ramp
-  (for example ironbow), switchable at runtime.
-- **FR-16** UI widget that displays the render target, upscaled from sensor
-  resolution to the output resolution, with the upscale filter selectable
-  (nearest for a raw look, bilinear for a smoothed look).
+- **FR-23 (gain control).** Automatic gain control maps the frame's signal range to display
+  0..1, with manual gain and level override. Any temporal smoothing is time-step aware.
+- **FR-24 (palettes).** White-hot, black-hot, and at least one false-colour ramp (for
+  example ironbow), switchable at runtime.
+- **FR-25 (display).** Each sensor's output can be shown in a UI widget, upscaled from
+  detector resolution with a selectable filter (nearest or bilinear).
 
-### 2.6 Control surface
+### 2.6 Runtime control
 
-- **FR-17** All runtime parameters are exposed through a single Material Parameter
-  Collection and are settable from Blueprint and UI at runtime.
+- **FR-26 (runtime parameters).** Every sensor parameter (zoom, palette, gain, level, gain
+  control mode, NETD, provider mode, detector format, supersample factor, frame rate, and
+  the rest) and every world parameter is changeable at runtime and takes effect on the next
+  sensor frame.
+- **FR-27 (control API).** Changes go through a public, validated API callable from C++ and
+  Blueprint (UI widgets, controllers, level scripts). Values are clamped to their
+  documented ranges at runtime, not only in the editor user interface.
+- **FR-28 (parameter scope).** World parameters are set in one world-level place and shared
+  by all sensors. Sensor parameters are per sensor. This supersedes the earlier
+  requirement that all runtime parameters live in a single Material Parameter Collection.
+- **FR-29 (live input).** Default, rebindable input bindings exist for live use: zoom,
+  palette cycle, gain and level, gain-control toggle, provider cycle, active-sensor cycle,
+  and recording start and stop. Bindings are optional; the API works without them.
+- **FR-30 (animatable parameters).** Sensor and world parameters are animatable in
+  Sequencer, so recorded and authored sequences reproduce parameter changes.
+
+### 2.7 Time and determinism
+
+- **FR-31 (simulation clock).** A simulation clock provides simulation time and a frame
+  index per sensor. All time-dependent behaviour reads this clock.
+- **FR-32 (time modes).** In realtime mode (live), simulation time follows engine time. In
+  fixed-step mode (recording), each engine tick advances simulation time by exactly one
+  output frame interval, independent of how long the frame takes to render.
+
+### 2.8 Recording and replay
+
+- **FR-33 (replay format).** Flights replay from Level Sequences, either authored in
+  Sequencer or recorded from a live session with Take Recorder (rig pose, sensor pose, and
+  animated parameters).
+- **FR-34 (render mode).** A render mode replays a sequence in fixed-step time at a chosen
+  fidelity preset, writes every sensor frame to disk, and can disable beauty-view world
+  rendering to dedicate the GPU to the sensors. Warm-up frames precede the first written
+  frame.
+- **FR-35 (outputs).** For each sensor and frame:
+  - a display frame: 8-bit PNG, palette applied, at detector resolution;
+  - a radiometric frame: 32-bit float EXR with apparent temperature in Kelvin and the
+    per-pixel class ID;
+  - a metadata row in a per-sensor CSV: frame index, simulation time, sensor world pose,
+    field of view, detector format, supersample factor, frame rate, provider, profile,
+    ambient, NETD, gain, level, palette, and seed;
+  - per session, a manifest recording the plugin version, engine version, presets,
+    sequence, and settings.
+- **FR-36 (encoding).** Display frames can be encoded to video (H.264 or H.265 MP4, or a
+  lossless codec) with an external encoder (ffmpeg) configured in plugin settings. Image
+  sequences remain the primary, lossless output.
+- **FR-37 (live capture).** Live mode can also write frames to disk on the realtime clock
+  for quick captures. Such output is not guaranteed to be frame-accurate.
+
+### 2.9 Presets and configuration
+
+- **FR-38 (sensor presets).** Sensor presets (detector format, pixel pitch, frame rate,
+  NETD, horizontal FOV) are committed text (CSV imported into a DataTable) derived from
+  the reference sensor datasheets, with the source recorded per row.
+- **FR-39 (fidelity presets).** Named fidelity presets set the supersample factor and
+  capture options independently of the sensor preset: Preview (`k = 1`), Standard
+  (`k = 2`), and Reference (`k = 4`).
+- **FR-40 (settings).** Plugin settings use the engine configuration system. Shared project
+  settings are committed text. Machine-specific values (for example the encoder executable
+  path) are per-user settings outside version control. Scripts discover machine paths
+  (for example the engine install) and accept environment-variable overrides. No
+  repository-level environment files are used.
+
+### 2.10 Benchmarking
+
+- **FR-41 (benchmark mode).** A benchmark mode renders a fixed sequence in a committed
+  benchmark map for each combination of sensor and fidelity preset, and logs per-frame GPU
+  time, game-thread and render-thread time, and video memory to CSV. Performance figures
+  in the documentation come from this mode.
 
 ## 3. Non-functional requirements
 
-- **NFR-1 (resolution-agnostic).** All spatial math is expressed in normalized UV,
-  texel (`1 / RenderTargetSize`), or angular (via FOV) units. No pixel count appears
-  as a constant. Noise is one sample per detector at sensor resolution; display
-  upscale is a separate stage.
-- **NFR-2 (range-agnostic).** All distance math is expressed relative to sensor
-  range parameters. No absolute distance is baked in.
-- **NFR-3 (performance).** Target 60 fps. Sensor resolution is the main cost dial.
-  The scene re-render triggered by the capture is the dominant cost, so capture
-  configuration (trimmed show-flags, capture-on-demand where possible, scalability)
-  is where optimization effort goes, not the post-process math.
-- **NFR-4 (modularity/portability).** Shipped as a plugin that drops into any UE
-  5.5+ project. The zero-touch provider guarantees output without scene authoring.
-- **NFR-5 (code quality).** C++ follows Epic's coding standard, and math-bearing code
-  is covered by automated tests.
+- **NFR-1 (resolution-agnostic).** All spatial math is expressed in normalized UV, texel,
+  or angular units. Detector resolution and render resolution (`k` times detector) are
+  separate; noise and other per-detector effects are computed on the detector grid. No
+  pixel count appears as a constant.
+- **NFR-2 (range-agnostic).** All distance math is expressed relative to sensor range
+  parameters. No absolute distance is built in.
+- **NFR-3 (performance).** On the reference hardware, with all implemented features
+  active, in the committed benchmark map:
+  - live: the Boson+ 640 sensor preset at Preview fidelity, with a 1080p beauty view,
+    runs at 20 fps or more (target 30 fps);
+  - recording: the H30T sensor preset at Standard fidelity renders at 5 frames per second
+    or more of wall-clock throughput (a 60-second, 30 Hz clip in at most 6 minutes);
+  - the sensor capture renders only what the signal requires;
+  - video memory stays within 8 GB for every preset combination with the beauty view
+    disabled; a render-pixel cap lowers `k` where a combination would exceed it.
 
-## 4. Acceptance criteria (Phase 1)
+  These figures are provisional until measured by the benchmark mode (FR-41); measured
+  values are recorded in `design.md`.
+- **NFR-4 (modularity and portability).** Shipped as a plugin that drops into any UE 5.5+
+  project. The zero-touch provider guarantees output without scene authoring. Providers,
+  sensor effects, clock modes, output sinks, and presets are extension points that change
+  without modifying the others.
+- **NFR-5 (code quality).** C++ follows Epic's coding standard, and math-bearing code is
+  covered by automated tests.
+- **NFR-6 (frame-rate independence).** The model output at a given simulation time does
+  not depend on the render rate. Model code never reads the wall clock. Stateful effects
+  use time-step-aware formulas.
+- **NFR-7 (determinism).** A fixed-step render of the same sequence with the same presets
+  and seed produces identical radiometric output on the same machine and build, and
+  output within a documented tolerance across GPUs and drivers.
+- **NFR-8 (text-first data and configuration).** The source of truth is C++ defaults and
+  committed text (CSV, ini). Binary assets are kept thin and validated by load-and-assert
+  tests. Machine-specific values are never committed.
+- **NFR-9 (verification gate).** Every push passes an engine-backed gate (compile the
+  editor target, run the unit tests, run the load-and-assert asset tests) in addition to
+  the engine-free continuous-integration checks.
+- **NFR-10 (documentation).** The project is self-documenting. Each change lands with the
+  matching updates to `design.md` and `asset-reference.md`, in the empirical register.
+
+## 4. Acceptance criteria
+
+### 4.1 Phase 1 (met)
 
 - The sensor renders to a configurable-resolution render target and displays in a UI
-  widget, upscaled, with no resolution constant anywhere in the math.
+  widget, upscaled, with no resolution constant in the math.
 - Zoom changes FOV by the documented formula across a parameterized range.
-- Output is monochrome thermal with a working white-hot / black-hot switch and at
-  least a basic thermal ramp.
-- Temporal noise is present and scales with a range parameter.
-- Changing sensor resolution changes cost and sharpness but not the look of the
-  model (same scene reads the same thermally).
+- Output is monochrome thermal with a working white-hot / black-hot switch and basic
+  grading.
+- Temporal noise is present.
+
+### 4.2 Phase 2 (met)
+
+- Stencil-tagged surfaces read by class through the forest profile; untagged surfaces read
+  as the background class; re-tagging a surface changes its reading.
+- The class lookup packing is covered by unit tests.
+
+### 4.3 Phase 3: pipeline refactor and runtime control
+
+- Two sensors in one world with different palettes, NETD, and detector formats render at
+  the same time, each to its own target.
+- At `k = 1` the stencil reading matches the Phase 2 output; increasing `k` reduces
+  aliasing without changing the mean signal of a uniform surface.
+- Temporal noise is identical for an identical frame index and seed, and its statistics
+  are unchanged at 1280×1024 after one hour of simulated time.
+- Each sensor captures only when its frame index advances.
+- All sensor parameters change at runtime through the API and the default input bindings;
+  out-of-range values are clamped.
+- The benchmark mode writes its CSV, and measured figures replace the provisional ones in
+  `design.md`.
+
+### 4.4 Phase 4: engine-backed verification gate
+
+- A push is blocked by a compile error, a failing unit test, or asset drift (Material
+  Parameter Collection names, material domain and references, scenario and sensor-preset
+  DataTables against their CSV sources).
+- A push from a clean tree passes, with the engine located without any committed
+  machine-specific path.
+
+### 4.5 Phase 5: recording and replay
+
+- A Take Recorder take of a live flight replays in render mode and produces a 30 Hz PNG,
+  EXR, and CSV sequence plus a session manifest.
+- Rendering the same take twice produces identical radiometric frames.
+- The display sequence encodes to MP4 through the configured encoder.
+- Render throughput for the H30T sensor preset at Standard fidelity is measured and meets
+  NFR-3.
 
 ## 5. Roadmap
 
-Phases are ordered so each one produces something runnable. The original Phase 1
-brief is kept but reframed to be unit-agnostic.
+Phases are ordered so each one produces something runnable.
 
-### Phase 1: Capture and IR rendering
+### Phase 1: Capture and IR rendering (complete)
 
-1. `SceneCaptureComponent2D` setup rendering to a render-target asset at a
-   configurable resolution (default 640x480).
-2. FOV/zoom control via `FOV = base_FOV / zoom_factor`, parameterized range.
-3. IR post-process material: desaturate to monochrome, white-hot/black-hot switch,
-   basic thermal grading, Material Parameter Collection for runtime control.
-4. Noise generation: per-detector temporal noise scaled by range, with temporal
-   variation.
-5. Display: UI widget showing the render target, upscaled to output resolution with
-   a selectable filter.
+Scene capture to a configurable render target, zoom, IR post-process with palette and
+grading, temporal noise, display widget, math unit tests.
 
-### Phase 2: Temperature providers
+### Phase 2: Stencil-class provider and forest profile (complete)
 
-- Stencil-class provider and its lookup table, with a documented class convention.
-- Material-authored provider (shared base layer plus thermal-mode switch) and the
-  override rules.
-- Zero-touch GBuffer fallback.
-- The forest / wildland scenario profile and its class values as a committed CSV
-  imported into a DataTable (text is the source of truth). The data path is
-  profile-generic; additional profiles are deferred (see FR-5a).
-- Pre-push test gate: build-compiles check, math unit tests, and load-and-assert
-  asset-consistency tests (see `ci-plan.md` and `asset-reference.md`).
+Stencil-class provider, the forest scenario profile as a CSV-backed DataTable, the class
+lookup texture, and its unit tests. Closed early on 2026-10-20; the remaining providers and
+the verification gate moved to Phases 4 and 6.
 
-### Phase 3: Radiometry, range, and time of day
+### Phase 3: Pipeline refactor and runtime control
 
-- Stefan-Boltzmann radiance mapping and emissivity.
-- Atmospheric attenuation and range-driven fidelity falloff (contrast, noise, blur)
-  against sensor range parameters.
-- Solar loading (sun-angle heating) and the analytic diurnal thermal-lag model, with
-  a single time-of-day control driving ambient and solar intensity.
+- Capture configuration: trimmed show flags, fixed exposure, per-sensor runtime render
+  targets, scene-texture extent exclusion.
+- Benchmark mode and a committed benchmark map.
+- Two-stage pipeline: stage 1 signal (stencil provider) and stage 2 sensor (detector
+  integration, deterministic NETD noise in Kelvin, display mapping, palette).
+- Sensor component, world environment actor, world and sensor parameter split, multiple
+  sensors.
+- Simulation clock (realtime mode) and capture on sensor frame ticks.
+- Public runtime control API, Sequencer-animatable parameters, default input bindings.
+- Sensor and fidelity presets.
+- Housekeeping: 640×512 default, scenario DataTable rename to the `DT_` convention, removal
+  of the shared render-target asset.
 
-### Phase 4: Sensor realism
+### Phase 4: Engine-backed verification gate
 
-- Fixed-pattern noise, dead/hot pixels, vignetting, AGC, additional palettes.
+The `pre-push` gate: compile the editor target, run the unit tests, and run the
+load-and-assert asset tests (Material Parameter Collection names, material domain,
+blendable location and references, scenario and sensor-preset DataTables against their CSV
+sources). Engine discovery from the project's engine association.
 
-### Phase 5: Performance and platform pass
+### Phase 5: Recording and replay
 
-- Capture-cost reduction, scalability, profiling toward the 60 fps target.
+Fixed-step clock, render mode, disk sink (PNG, EXR, CSV, manifest), encoding through the
+configured encoder, plugin settings, Take Recorder workflow, and determinism tests.
 
-### Phase 6: UAV / scene integration
+### Phase 6: Material-authored and zero-touch providers
 
-- Drone pawn, forest/survey test scene, mission-style camera control.
+Material-authored provider with per-pixel override, and the zero-touch GBuffer fallback,
+on stage 1.
+
+### Phase 7: Radiometry, range, and time of day
+
+Stefan-Boltzmann radiance and emissivity, radiance-space detector integration, atmospheric
+attenuation and range-driven fidelity falloff, solar loading, diurnal thermal lag, cloud
+cover, and the time-of-day control.
+
+### Phase 8: Sensor realism
+
+Fixed-pattern noise, optical blur, detector response (time constant), dead and hot pixels,
+vignetting, automatic gain control, and additional palettes.
+
+### Phase 9: UAV, scene integration, and performance
+
+UAV pawn, forest survey scene, mission-style sensor control, the urban and flood scenario
+profiles tuned against the physical model, and a performance pass on dense scenes.
 
 ## 6. Out of scope
 
-- Full per-band Planck integration and radiometric calibration to a specific real
-  sensor. A broadband approximation is used instead.
-- Multi-spectral or SWIR/MWIR-specific behaviour. Target band is LWIR.
+- Full per-band Planck integration and radiometric calibration to a specific real sensor.
+  A broadband approximation is used instead.
+- Multispectral or SWIR / MWIR behaviour. The target band is LWIR.
 - Real atmospheric models (MODTRAN-style). A single-coefficient attenuation is used.
 - Fully stateful transient heat simulation (event-driven thermal history such as a
-  recently shaded surface, an engine cooling after shutoff, or heat diffusing from a
-  just-ignited fire). The analytic diurnal model approximates the typical daily cycle
-  instead.
+  recently shaded surface, an engine cooling after shutoff, or heat spreading from a newly
+  ignited fire). The analytic diurnal model approximates the typical daily cycle instead.
+- Path tracing.
+- Recording in packaged shipping builds. Recording is an editor-hosted workflow.
+- Real-time video encoding and network streaming, and Movie Render Queue integration
+  (see `backlog.md`).
+
+## 7. Traceability
+
+| Requirement | Phase | Verification |
+| --- | --- | --- |
+| FR-1, FR-2, FR-3 | 1, 3 | Unit test (FOV), functional test |
+| FR-4 | 3 | Functional test (two sensors) |
+| FR-5 | 3, 7 | Unit test (integration weights), functional test (mean invariance) |
+| FR-6, FR-31 | 3 | Unit test (frame index), functional test |
+| FR-7 | 2 | Unit test (class lookup), manual |
+| FR-8 | 2, 9 | Load-and-assert (DataTable against CSV) |
+| FR-9, FR-10 | 6 | Functional test |
+| FR-11 | 2, 3 | Load-and-assert, unit test |
+| FR-12 to FR-17 | 7 | Unit tests (math), functional test |
+| FR-18 | 1, 3 | Unit test (hash determinism and statistics) |
+| FR-19 to FR-24 | 8 | Unit tests, functional test |
+| FR-25 | 1, 3 | Manual |
+| FR-26 to FR-29 | 3 | Unit test (clamping), manual |
+| FR-30, FR-32 to FR-37 | 5 | Functional test (determinism), manual |
+| FR-38, FR-39 | 3 | Load-and-assert (DataTable against CSV) |
+| FR-40 | 3, 4, 5 | Review, manual |
+| FR-41 | 3 | Manual (CSV produced) |
+| NFR-1, NFR-2 | All | Review, functional test |
+| NFR-3 | 3, 5, 9 | Benchmark mode |
+| NFR-4, NFR-5, NFR-8, NFR-10 | All | Review, CI checks |
+| NFR-6, NFR-7 | 3, 5 | Unit and functional tests |
+| NFR-9 | 4 | The gate itself |
+
+## 8. Revision log
+
+- **2026-10-11** Initial requirements.
+- **2026-10-18** Phase 2 scoped to the forest profile only (FR-5a at the time).
+- **2026-10-20** Restructured. Added multiple sensors, detector integration, the sensor
+  frame rate and simulation clock, runtime control, recording and replay, presets,
+  configuration, benchmarking, determinism, the verification gate, and reference sensors
+  and hardware. NETD is now specified in Kelvin. Requirements were renumbered; the mapping
+  from the previous IDs is below. The roadmap was revised: Phase 2 closed after the stencil
+  provider, and the pipeline refactor, verification gate, and recording precede the
+  remaining providers and the physics.
+
+| Previous ID | Current ID |
+| --- | --- |
+| FR-1 | FR-2 |
+| FR-2 | FR-3 |
+| FR-3 | FR-1 |
+| FR-4 | FR-7 |
+| FR-5 | FR-9 |
+| FR-5a | FR-8 |
+| FR-6 | FR-10 |
+| FR-7 | FR-11 |
+| FR-8 | FR-12 |
+| FR-9 | FR-13 |
+| FR-9a to FR-9d | FR-14 to FR-17 |
+| FR-10 | FR-18 |
+| FR-11 | FR-19 |
+| FR-12 | FR-20 |
+| FR-13 | FR-22 |
+| FR-14 | FR-23 |
+| FR-15 | FR-24 |
+| FR-16 | FR-25 |
+| FR-17 | FR-26 to FR-28 (single collection superseded) |
+| NFR-1 to NFR-5 | Unchanged IDs; NFR-3 rewritten |

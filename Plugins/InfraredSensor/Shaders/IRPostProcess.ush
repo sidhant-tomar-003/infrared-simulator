@@ -49,7 +49,7 @@ float3 IRProcess(float3 SceneColor, float2 SceneUV, float2 RTSize, float Time, f
 		float Apparent = AmbientTemp + DeltaT;
 
 		// Interim mapping: ambient reads mid-gray, +/- ThermalSpan/2 fills the range. This is a
-		// provisional linear stand-in for the Phase 3 radiance stage.
+		// provisional linear stand-in for the radiance stage (docs/design.md section 3.6).
 		V = saturate(0.5f + (Apparent - AmbientTemp) / max(ThermalSpan, 0.0001f));
 	}
 	else

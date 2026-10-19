@@ -9,14 +9,14 @@
 # Then delegate to Git LFS so pushed objects upload (this replaces the stock
 # .git/hooks/pre-push that `git lfs install` wrote, which core.hooksPath bypasses).
 #
-# PHASE 2 SEAM (engine-backed; intentionally NOT implemented here):
-#   Once the provider assets and scenario DataTables exist, the engine-backed gate is
+# PHASE 4 SEAM (engine-backed; intentionally NOT implemented here):
+#   After the pipeline refactor (Phase 3), the engine-backed gate is
 #   appended at the marker below. Using the locally installed UE 5.5 it will:
 #     1. compile the editor target (Build.bat InfraredSimulatorEditor Win64 Development),
-#     2. run the math unit tests (Automation RunTests InfraredSensor),
+#     2. run the unit tests (Automation RunTests InfraredSensor),
 #     3. run the load-and-assert asset-consistency tests.
 #   The compile step also enforces Unreal naming prefixes on reflected types via UHT.
-#   See docs/ci-plan.md section 2 and docs/standards.md. Do not add engine steps before Phase 2.
+#   See docs/ci-plan.md section 2 and docs/standards.md. Do not add engine steps before Phase 4.
 set -euo pipefail
 
 repo="$(git rev-parse --show-toplevel)"
@@ -28,7 +28,7 @@ echo "[pre-push] LFS integrity (committed tree)"
 "$repo/scripts/ci/check_lfs_integrity.sh"
 
 # ----------------------------------------------------------------------------------
-# PHASE 2 ENGINE-BACKED GATE GOES HERE (compile + unit tests + load-and-assert tests).
+# PHASE 4 ENGINE-BACKED GATE GOES HERE (compile + unit tests + load-and-assert tests).
 # ----------------------------------------------------------------------------------
 
 # Delegate to Git LFS to upload the pointed-to objects. If git-lfs is absent the step is
@@ -40,4 +40,4 @@ else
   echo "[pre-push] WARNING: git-lfs not found; skipping LFS upload delegation." >&2
 fi
 
-echo "[pre-push] OK (engine-free checks only; engine gate lands in Phase 2)"
+echo "[pre-push] OK (engine-free checks only; engine gate lands in Phase 4)"
