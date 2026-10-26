@@ -75,20 +75,29 @@ The largest checkpoint; still inside `AInfraredSensor`.
   advances (`bCaptureEveryFrame` off) and holds its last frame otherwise.
 - Stage 1: `M_IRSignal` (Post Process, Replacing the Tonemapper) calling `IRSignal.ush`;
   the capture uses `SCS_FinalColorHDR` into `RT_Signal` (RGBA 16-bit float, detector
-  resolution times `k`): R delta-T, G class ID, B range, A emissivity. Stencil values at
-  or beyond the class count read the background class.
+  resolution times `k`): R delta-T, G class ID, B range (alpha unused, `design.md`
+  section 3.1). Stencil values at or beyond the class count read the background class.
 - Stage 2: `M_IRSensorStage`, drawn with `DrawMaterialToRenderTarget`, calling
   `IRSensor.ush`: `k x k` integration, Gaussian noise with NETD in kelvin seeded by detector,
   frame index, and seed, then the interim mapping, grade, and palette. Two outputs:
-  `RT_Radiometric` (32-bit float, kelvin) and `RT_Display` (8-bit).
+  `RT_Radiometric` (32-bit float, kelvin) and `RT_Display` (16-bit float, as in Phase 2;
+  8-bit on disk in Phase 5). One material with an `OutputMode` parameter, two dynamic
+  instances per sensor.
+- Unit-tested mirrors of the new shader math: `FIRGeometry::SlantRangeMeters`
+  (`InfraredSensor.Geometry.SlantRange`) and `FIRDisplay::DisplayValue`
+  (`InfraredSensor.Display.Mapping`).
+- The benchmark forces a sensor frame on every engine tick
+  (`AInfraredSensor::SetRenderEveryTick`), so its figures stay comparable with the
+  Checkpoint 2 baseline.
 - `SupersampleFactor` (`k`) and `FrameRateHz` properties; `NETD` becomes kelvin (default
   0.05 K); `NoiseSeed`.
 - `M_IRPostProcess` and `IRPostProcess.ush` are retired.
 
 Verify: at `k = 1` the stencil reading matches Checkpoint 2; `k = 2` reduces edge aliasing
 without changing a uniform surface's level; noise is static when the frame index is held
-and changes on each sensor frame; the image updates at 30 Hz with the render rate above 30;
-a signal precision check against the figures in `design.md` section 3.1.
+and changes on each sensor frame; the image updates at 30 Hz with the render rate above 30.
+The signal precision check against `design.md` section 3.1 needs the target read back on
+the CPU, so it moves to the Phase 4 functional tests (`design.md` section 14).
 
 ### Checkpoint 4: Sensor component, environment, and multiple sensors
 
@@ -138,11 +147,16 @@ These depend on engine behaviour that is confirmed only by building and running:
 
 - Custom Stencil remains readable at the Replacing the Tonemapper location (Checkpoint 3).
 - `SCS_FinalColorHDR` with a Replacing the Tonemapper material writes linear values to the
-  float target without further encoding (Checkpoint 3).
+  float target without further encoding (Checkpoint 3). From the UE 5.5 source the material
+  does run at this location with this source; the values are checked in the build.
+- Post-process materials need a persistent view state once capture every frame is off
+  (found at the Checkpoint 3 build; `bAlwaysPersistRenderingState`, `design.md` section 2.2).
+- The display target's alpha after `DrawMaterialToRenderTarget` (found at the Checkpoint 3
+  build: 0, so widgets use `M_IRDisplayUI`).
 - Render-thread ordering: `CaptureScene()` followed by `DrawMaterialToRenderTarget` in the
   same tick uses the new capture (Checkpoint 3).
 - Signal precision of the post-processing chain matches the 16-bit float figures
-  (Checkpoint 3).
+  (moved to the Phase 4 functional tests, which read targets back).
 - The trimmed show-flag list keeps everything the signal needs (Checkpoint 2).
 
 ## 4. Asset and licensing note
@@ -156,8 +170,8 @@ restrict redistribution.
 | Checkpoint | Status |
 | --- | --- |
 | 1. Pure helpers and unit tests | Done |
-| 2. Capture configuration and baseline benchmark | Built; baseline measured 2026-10-26; awaiting commit |
-| 3. Two-stage pipeline and simulation clock | Planned |
+| 2. Capture configuration and baseline benchmark | Done |
+| 3. Two-stage pipeline and simulation clock | Done |
 | 4. Sensor component, environment, and multiple sensors | Planned |
 | 5. Runtime control, presets, and input | Planned |
 | 6. Preset benchmark and Phase 3 sign-off | Planned |

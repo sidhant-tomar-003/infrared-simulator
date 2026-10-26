@@ -1,0 +1,60 @@
+// IRSignal.ush
+// Stage 1 of the pipeline (docs/design.md sections 2 and 3): per render pixel, the temperature
+// offset from ambient, the class ID, and the range. Runs in M_IRSignal at the "Replacing the
+// Tonemapper" location of the sensor's scene capture. Absolute temperature, integration,
+// noise, and the palette are stage 2 (IRSensor.ush), so this output is the same for every
+// sensor setting except the provider and the field of view.
+
+#pragma once
+
+// Slant range in metres from scene depth (cm along the view axis). Mirrors
+// FIRGeometry::SlantRangeMeters in IRMath.h; 60000 is FIRGeometry::MaxRangeMeters.
+float IR_SlantRangeMeters(float SceneDepthCm, float2 Ndc, float2 TanHalfFov)
+{
+	float2 Ray = Ndc * TanHalfFov;
+	float Range = SceneDepthCm * 0.01f * sqrt(1.0f + dot(Ray, Ray));
+	return clamp(Range, 0.0f, 60000.0f);
+}
+
+float IR_Luminance(float3 C)
+{
+	return dot(C, float3(0.299f, 0.587f, 0.114f));
+}
+
+// Returns float3(DeltaT in kelvin, class ID, range in metres).
+//   SceneColor        : scene colour (PostProcessInput0); used only by the luminance fallback
+//   Stencil           : Custom Stencil at this pixel
+//   SceneDepthCm      : scene depth in centimetres
+//   ViewportUV        : position in the view, [0, 1] on each axis
+//   TanHalfFov        : tan(horizontal FOV / 2), tan(vertical FOV / 2), set by the actor
+//   ProviderMode      : 0 stencil class, 1 material-authored, 2 zero-touch (1 and 2 fall back
+//                       to luminance until Phase 6)
+//   ThermalSpan       : display span in kelvin; scales the luminance fallback only
+//   ClassLUT, Sampler : per-class lookup (R delta-T, G emissivity) indexed by stencil
+//   NumClasses        : lookup width; 0 means no profile is bound
+float3 IRSignal(float3 SceneColor, float Stencil, float SceneDepthCm, float2 ViewportUV, float2 TanHalfFov, float ProviderMode, float ThermalSpan, Texture2D ClassLUT, SamplerState ClassLUTSampler, float NumClasses)
+{
+	float DeltaT;
+	float ClassId;
+
+	if (ProviderMode < 0.5f && NumClasses >= 1.0f)
+	{
+		// A stencil the profile has no row for reads as the background class 0.
+		ClassId = round(Stencil);
+		ClassId = (ClassId >= NumClasses) ? 0.0f : ClassId;
+		float LookupU = (ClassId + 0.5f) / NumClasses;
+		DeltaT = ClassLUT.SampleLevel(ClassLUTSampler, float2(LookupU, 0.5f), 0).r;
+	}
+	else
+	{
+		// Luminance fallback, expressed as an offset so stage 2 maps it back to the same grey:
+		// 0.5 + DeltaT / ThermalSpan = luminance.
+		ClassId = 0.0f;
+		DeltaT = (IR_Luminance(SceneColor) - 0.5f) * ThermalSpan;
+	}
+
+	float2 Ndc = ViewportUV * 2.0f - 1.0f;
+	float Range = IR_SlantRangeMeters(SceneDepthCm, Ndc, TanHalfFov);
+
+	return float3(DeltaT, ClassId, Range);
+}

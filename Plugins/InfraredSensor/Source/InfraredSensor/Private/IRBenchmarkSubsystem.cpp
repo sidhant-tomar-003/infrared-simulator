@@ -103,6 +103,11 @@ bool UIRBenchmarkSubsystem::StartBenchmark(int32 InMeasuredFrames, int32 InWarmu
 	OriginalResolution = Sensor->GetSensorResolution();
 	bOriginalTrim = Sensor->IsCaptureTrimmed();
 	OriginalRotation = Sensor->GetActorRotation();
+	bOriginalRenderEveryTick = Sensor->IsRenderingEveryTick();
+
+	// The sensor normally renders only when its frame index advances (docs/design.md section
+	// 5.1); the benchmark measures the capture, so it renders one on every engine frame.
+	Sensor->SetRenderEveryTick(true);
 
 	// Frame-rate caps would flatten frame times; GPU time is unaffected, but both are logged.
 	if (IConsoleVariable* MaxFps = FindCVar(TEXT("t.MaxFPS")))
@@ -210,6 +215,7 @@ void UIRBenchmarkSubsystem::FinishBenchmark(bool bCompleted)
 		Target->SetSensorResolution(OriginalResolution);
 		Target->SetTrimCapture(bOriginalTrim);
 		Target->SetActorRotation(OriginalRotation);
+		Target->SetRenderEveryTick(bOriginalRenderEveryTick);
 	}
 	if (IConsoleVariable* MaxFps = FindCVar(TEXT("t.MaxFPS")))
 	{

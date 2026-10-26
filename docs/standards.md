@@ -186,7 +186,7 @@ Edge behaviors:
 
 ## Worked example: a C++ file plus a binary-asset edit
 
-Scenario: a new `.cpp`/`.h` is added, and `M_IRPostProcess` or `MPC_IRSensor` is re-saved
+Scenario: a new `.cpp`/`.h` is added, and `M_IRSignal` or `MPC_IRSensor` is re-saved
 after changing material or parameter-collection properties (Git LFS replaces the `.uasset`
 with a new pointer).
 

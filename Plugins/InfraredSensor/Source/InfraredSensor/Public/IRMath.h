@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "InfraredSensorMath.h" // ApplyGrade, ApplyPalette
 
 /**
  * Pure, stateless helpers for the sensor pipeline (docs/design.md sections 4 and 5).
@@ -139,6 +140,44 @@ struct FIRSampling
 			}
 		}
 		return 1;
+	}
+};
+
+/** Range from the sensor to the surface seen by a pixel (docs/design.md section 3.1). Mirrors IR_SlantRangeMeters in IRSignal.ush. */
+struct FIRGeometry
+{
+	/** Largest range written to the signal; also the sky value. 16-bit float holds it to within 32 m. */
+	static constexpr float MaxRangeMeters = 60000.0f;
+
+	/**
+	 * Slant range in metres from scene depth (distance along the view axis, in centimetres).
+	 * Ndc is the pixel's position in [-1, 1] on each axis; TanHalfFov is the tangent of half the
+	 * horizontal and vertical field of view. The view ray through the pixel is
+	 * (Ndc.X * TanHalfFov.X, Ndc.Y * TanHalfFov.Y, 1), so range = depth * length(ray).
+	 */
+	static float SlantRangeMeters(float SceneDepthCm, const FVector2f& Ndc, const FVector2f& TanHalfFov)
+	{
+		const float RayX = Ndc.X * TanHalfFov.X;
+		const float RayY = Ndc.Y * TanHalfFov.Y;
+		const float Range = SceneDepthCm * 0.01f * FMath::Sqrt(1.0f + RayX * RayX + RayY * RayY);
+		return FMath::Clamp(Range, 0.0f, MaxRangeMeters);
+	}
+};
+
+/** Interim display mapping (docs/design.md section 4.6). Mirrors IR_DisplayValue in IRSensor.ush. */
+struct FIRDisplay
+{
+	/**
+	 * Display value in [0, 1] for a temperature offset from ambient: ambient reads mid-grey and
+	 * +/- ThermalSpan / 2 fills the range, then level and gain grade it, then the palette applies
+	 * (0 white-hot, 1 black-hot). Same order and constants as Phase 2, so the image matches it
+	 * at zero noise.
+	 */
+	static float DisplayValue(float DeltaT, float ThermalSpan, float Gain, float Level, int32 PaletteIndex)
+	{
+		const float Span = FMath::Max(ThermalSpan, 0.0001f);
+		const float V = FMath::Clamp(0.5f + DeltaT / Span, 0.0f, 1.0f);
+		return FInfraredSensorMath::ApplyPalette(FInfraredSensorMath::ApplyGrade(V, Gain, Level), PaletteIndex);
 	}
 };
 

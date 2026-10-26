@@ -72,6 +72,7 @@ private:
 
 	FIntPoint OriginalResolution = FIntPoint::ZeroValue;
 	bool bOriginalTrim = true;
+	bool bOriginalRenderEveryTick = false;
 	FRotator OriginalRotation = FRotator::ZeroRotator;
 	float OriginalMaxFps = 0.0f;
 	int32 OriginalVSync = 0;

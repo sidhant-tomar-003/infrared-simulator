@@ -1,0 +1,63 @@
+// IRSensor.ush
+// Stage 2 of the pipeline (docs/design.md section 4): per detector, integrate the stage 1
+// block, add temporal noise, and write either the radiometric output (kelvin) or the display
+// output (palette applied). Runs in M_IRSensorStage, drawn at detector resolution into the
+// sensor's targets. Every function mirrors IRMath.h, so the CPU unit tests describe the GPU.
+
+#pragma once
+
+#include "/Plugin/InfraredSensor/IRCommon.ush"
+
+// Interim display mapping. Mirrors FIRDisplay::DisplayValue.
+float IR_DisplayValue(float DeltaT, float ThermalSpan, float Gain, float Level, float PaletteIndex)
+{
+	float V = saturate(0.5f + DeltaT / max(ThermalSpan, 0.0001f));
+	V = saturate((V - Level) * Gain);
+	return (PaletteIndex >= 0.5f) ? 1.0f - V : V;
+}
+
+// Returns, for OutputMode 0, float3(apparent temperature in kelvin, class ID, range in metres);
+// otherwise float3(V, V, V), the display value.
+//   UV                : position in the detector grid, [0, 1] on each axis
+//   Signal            : stage 1 target (R delta-T, G class ID, B range), render resolution
+//   DetectorSize      : detector resolution in pixels
+//   SupersampleFactor : k; the render resolution is k times the detector resolution
+//   FrameIndex        : sensor frame index modulo 2^24 (exact as float)
+//   NoiseSeed         : this sensor's seed, below 2^24
+//   NETD              : noise standard deviation in kelvin
+//   AmbientTempC      : ambient temperature in degrees Celsius (MPC_IRSensor)
+//   Gain, Level, ThermalSpan, PaletteIndex : display mapping, see IR_DisplayValue
+//   OutputMode        : 0 radiometric, 1 display
+float3 IRSensorStage(float2 UV, Texture2D Signal, float2 DetectorSize, float SupersampleFactor, float FrameIndex, float NoiseSeed, float NETD, float AmbientTempC, float Gain, float Level, float ThermalSpan, float PaletteIndex, float OutputMode)
+{
+	int K = max(1, (int)round(SupersampleFactor));
+	int2 Detector = min((int2)floor(UV * DetectorSize), (int2)DetectorSize - 1);
+
+	// Integration: box average of the detector's k x k block (FIRSampling::BlockOrigin,
+	// SampleWeight). Temperature offsets average; labels do not.
+	int2 Origin = Detector * K;
+	float Sum = 0.0f;
+	for (int Y = 0; Y < K; ++Y)
+	{
+		for (int X = 0; X < K; ++X)
+		{
+			Sum += Signal.Load(int3(Origin + int2(X, Y), 0)).r;
+		}
+	}
+	float DeltaT = Sum / (float)(K * K);
+
+	// Labels from the block centre (FIRSampling::CenterSample).
+	float3 Centre = Signal.Load(int3(Origin + K / 2, 0)).rgb;
+
+	// Temporal noise: one Gaussian draw per detector per frame, in kelvin (section 4.3).
+	float Noise = NETD * IR_DetectorGaussian((uint)Detector.x, (uint)Detector.y, (uint)FrameIndex, (uint)NoiseSeed);
+	float NoisyDeltaT = DeltaT + Noise;
+
+	if (OutputMode < 0.5f)
+	{
+		return float3(AmbientTempC + 273.15f + NoisyDeltaT, Centre.g, Centre.b);
+	}
+
+	float V = IR_DisplayValue(NoisyDeltaT, ThermalSpan, Gain, Level, PaletteIndex);
+	return float3(V, V, V);
+}

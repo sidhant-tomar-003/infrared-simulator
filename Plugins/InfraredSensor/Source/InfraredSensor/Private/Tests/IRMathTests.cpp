@@ -200,4 +200,31 @@ bool FIRParamsClampTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRGeometrySlantRangeTest, "InfraredSensor.Geometry.SlantRange", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIRGeometrySlantRangeTest::RunTest(const FString& Parameters)
+{
+	const FVector2f Tan90(1.0f, 0.8f); // 90 degree horizontal FOV, 5:4 aspect
+	TestEqual(TEXT("centre pixel: range equals depth"), FIRGeometry::SlantRangeMeters(10000.0f, FVector2f(0.0f, 0.0f), Tan90), 100.0f, 1e-3f);
+	TestEqual(TEXT("right edge at 90 degrees: depth * sqrt(2)"), FIRGeometry::SlantRangeMeters(10000.0f, FVector2f(1.0f, 0.0f), Tan90), 100.0f * FMath::Sqrt(2.0f), 1e-3f);
+	TestEqual(TEXT("sign of the offset does not matter"), FIRGeometry::SlantRangeMeters(10000.0f, FVector2f(-0.5f, 0.7f), Tan90), FIRGeometry::SlantRangeMeters(10000.0f, FVector2f(0.5f, -0.7f), Tan90), 1e-4f);
+	TestEqual(TEXT("sky depth clamps to the maximum"), FIRGeometry::SlantRangeMeters(1.0e9f, FVector2f(0.0f, 0.0f), Tan90), FIRGeometry::MaxRangeMeters);
+	TestEqual(TEXT("negative depth clamps to zero"), FIRGeometry::SlantRangeMeters(-5.0f, FVector2f(0.0f, 0.0f), Tan90), 0.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRDisplayValueTest, "InfraredSensor.Display.Mapping", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIRDisplayValueTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("ambient reads mid-grey"), FIRDisplay::DisplayValue(0.0f, 60.0f, 1.0f, 0.0f, 0), 0.5f, 1e-6f);
+	TestEqual(TEXT("+span/2 reads white"), FIRDisplay::DisplayValue(30.0f, 60.0f, 1.0f, 0.0f, 0), 1.0f, 1e-6f);
+	TestEqual(TEXT("-span/2 reads black"), FIRDisplay::DisplayValue(-30.0f, 60.0f, 1.0f, 0.0f, 0), 0.0f, 1e-6f);
+	TestEqual(TEXT("beyond the span saturates"), FIRDisplay::DisplayValue(500.0f, 60.0f, 1.0f, 0.0f, 0), 1.0f, 1e-6f);
+	TestEqual(TEXT("black-hot inverts"), FIRDisplay::DisplayValue(15.0f, 60.0f, 1.0f, 0.0f, 1), 0.25f, 1e-6f);
+	TestEqual(TEXT("level then gain: (0.75 - 0.25) * 2 = 1"), FIRDisplay::DisplayValue(15.0f, 60.0f, 2.0f, 0.25f, 0), 1.0f, 1e-6f);
+	TestEqual(TEXT("level then gain: (0.5 - 0.25) * 2 = 0.5"), FIRDisplay::DisplayValue(0.0f, 60.0f, 2.0f, 0.25f, 0), 0.5f, 1e-6f);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
