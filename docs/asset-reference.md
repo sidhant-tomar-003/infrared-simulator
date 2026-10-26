@@ -5,8 +5,8 @@ here. This is the reference for understanding or reproducing them. Values driven
 runtime are marked as such; their authoritative source is the C++, not the asset. The
 data-and-assets convention this follows is in `design.md` section 13.
 
-Sections 1 to 6 describe the assets as built (Phases 1 and 2). Section 7 lists the planned
-asset changes. Section 8 lists the load-and-assert checks.
+Sections 1 to 7 describe the assets as built. Section 8 lists the planned asset changes.
+Section 9 lists the load-and-assert checks.
 
 ## 1. MPC_IRSensor (Material Parameter Collection)
 
@@ -73,6 +73,10 @@ BeginPlay. The stored asset defaults mirror these values.
   `M_IRPostProcess`, Parameter Collection = `MPC_IRSensor`, Render Target = `RT_IRSensor`,
   Scenario Profile = `ScenarioForest`. Capture Source = Final Color (LDR). These are
   instance properties on the placed actor.
+- Capture configuration (C++, not stored in an asset): with `bTrimCapture` on (default) the
+  show flags in `TrimmedShowFlagNames` (`InfraredSensorActor.cpp`) are off, and the capture's
+  post-process settings override exposure (manual, bias 0, physical-camera exposure off) and
+  bloom intensity (0). Detector resolution default: 640×512.
 - The class lookup texture is created at runtime by `AInfraredSensor` from the scenario
   profile: `N x 1`, RGBA 16-bit float (`R` delta-T, `G` emissivity, `B` and `A` reserved),
   bound with `NumClasses` on a dynamic instance of `M_IRPostProcess`. It is not a committed
@@ -80,7 +84,25 @@ BeginPlay. The stored asset defaults mirror these values.
 - `Config/DefaultEngine.ini` sets `r.CustomDepth=3` (custom depth-stencil pass with
   stencil) under `[/Script/Engine.RendererSettings]`, required by the stencil provider.
 
-## 7. Planned asset changes
+## 7. Benchmark map
+
+`Plugins/InfraredSensor/Content/Maps/IRBenchmark` (Phase 3, checkpoint 2), built from engine
+content only, because committed maps are redistributed with the repository:
+
+- The editor's Basic level template: floor, directional light, sky atmosphere, sky light,
+  exponential height fog, and volumetric clouds. These give the untrimmed capture the
+  lighting and atmosphere cost of a typical scene.
+- A large ground plane (`/Engine/BasicShapes` plane, scaled) at stencil 0, the background
+  class.
+- A grid of 28 `/Engine/BasicShapes` meshes in 4 rows and 7 columns. Each row is one shape
+  (cubes, spheres, cylinders, cones). Each column carries one forest class, stencil 0 to 6,
+  with Render CustomDepth Pass on, so every class appears once per shape.
+- One `AInfraredSensor` facing the grid, with the references listed in section 6.
+- A Player Start facing the grid, so the beauty view renders the same scene.
+
+Authored on 2026-10-26.
+
+## 8. Planned asset changes
 
 Phase 3 (`design.md` sections 2, 3, 4, 7, 9, 10):
 
@@ -102,7 +124,7 @@ Phase 6: `MF_IRAuthoredThermal` (material-authored provider, `design.md` section
 
 Each asset's configuration is recorded in this document when it lands.
 
-## 8. Validation tests (the irreducibly-visual guard)
+## 9. Validation tests (the irreducibly-visual guard)
 
 Because these assets are binary, they are guarded by load-and-assert automation tests that
 need the editor. The tests are implemented in Phase 4 against the refactored assets and run

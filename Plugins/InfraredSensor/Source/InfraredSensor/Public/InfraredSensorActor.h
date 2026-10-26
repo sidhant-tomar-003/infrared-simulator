@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "Engine/Scene.h"          // ESceneCaptureSource
 #include "InfraredScenarioTypes.h" // EIRProviderMode, FIRScenarioClassRow
+#include "ShowFlags.h"             // FEngineShowFlags
 #include "InfraredSensorActor.generated.h"
 
 class USceneCaptureComponent2D;
@@ -35,6 +36,30 @@ public:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
+	/** Smallest and largest detector size per axis (docs/design.md section 7.1). */
+	static constexpr int32 MinDetectorSize = 16;
+	static constexpr int32 MaxDetectorSize = 4096;
+
+	/** Sets the detector resolution, clamped per axis to [MinDetectorSize, MaxDetectorSize]. Applies on the next tick. */
+	UFUNCTION(BlueprintCallable, Category = "IR Sensor|Capture")
+	void SetSensorResolution(FIntPoint NewResolution);
+
+	UFUNCTION(BlueprintPure, Category = "IR Sensor|Capture")
+	FIntPoint GetSensorResolution() const
+	{
+		return SensorResolution;
+	}
+
+	/** Switches between the trimmed and the untrimmed capture configuration. */
+	UFUNCTION(BlueprintCallable, Category = "IR Sensor|Capture")
+	void SetTrimCapture(bool bTrim);
+
+	UFUNCTION(BlueprintPure, Category = "IR Sensor|Capture")
+	bool IsCaptureTrimmed() const
+	{
+		return bTrimCapture;
+	}
+
 protected:
 	/** Scene capture that renders the sensor view into the render target. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "IR Sensor")
@@ -42,7 +67,7 @@ protected:
 
 	/** Sensor native resolution. Drives the render target size; not hardcoded anywhere. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Capture")
-	FIntPoint SensorResolution = FIntPoint(640, 480);
+	FIntPoint SensorResolution = FIntPoint(640, 512);
 
 	/** Render target the capture writes to. Assign an asset to also show it in UI; if left empty, one is created at runtime. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Capture")
@@ -66,6 +91,15 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Capture")
 	bool bCaptureEveryFrame = true;
+
+	/**
+	 * Trimmed capture (docs/design.md section 2.2): the capture skips everything the thermal
+	 * signal does not use (lighting, shadows, Lumen, reflections, ambient occlusion, fog, sky,
+	 * bloom, and lens effects) and uses fixed exposure. Off restores the engine's default
+	 * capture, for cost comparison in the benchmark.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Capture")
+	bool bTrimCapture = true;
 
 	/** Field of view at zoom 1. Effective FOV = BaseFOV / Zoom. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Zoom", meta = (ClampMin = "1.0", ClampMax = "170.0"))
@@ -133,7 +167,14 @@ private:
 	/** Number of classes in the current lookup texture (its width), written to the material instance. */
 	int32 CachedNumClasses = 0;
 
+	/** Show flags as the capture component created them, restored before each reconfiguration. */
+	TOptional<FEngineShowFlags> UntrimmedShowFlags;
+
+	/** Trim state last applied to the capture, so a change is applied once. */
+	TOptional<bool> AppliedTrim;
+
 	void EnsureRenderTarget();
+	void ApplyCaptureConfiguration();
 	void ApplyMaterialToCapture();
 	void UpdateParameterCollection();
 	void RebuildClassLUT();

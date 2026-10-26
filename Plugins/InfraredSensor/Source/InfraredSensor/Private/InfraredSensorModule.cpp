@@ -6,6 +6,8 @@
 
 #define LOCTEXT_NAMESPACE "FInfraredSensorModule"
 
+DEFINE_LOG_CATEGORY(LogInfraredSensor);
+
 void FInfraredSensorModule::StartupModule()
 {
 	// Map <Plugin>/Shaders to the virtual path /Plugin/InfraredSensor so that material

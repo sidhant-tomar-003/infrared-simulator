@@ -232,7 +232,7 @@ and the local hooks are the operative gate.
 ## Engine-backed gate (Phase 4)
 
 Scheduled for Phase 4, directly after the pipeline refactor, so the load-and-assert checks
-target the refactored assets (`asset-reference.md` section 8). Using the locally installed
+target the refactored assets (`asset-reference.md` section 9). Using the locally installed
 UE 5.5, the `pre-push` hook will, at the marked seam:
 
 1. compile the editor target (`Build.bat InfraredSimulatorEditor Win64 Development`),

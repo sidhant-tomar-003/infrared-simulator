@@ -10,7 +10,7 @@ the behaviour is verified in the editor before the work is committed.
 In scope (`requirements.md` section 5, Phase 3):
 
 - Capture configuration: trimmed show flags, fixed exposure, per-sensor runtime render
-  targets, scene-texture extent exclusion.
+  targets.
 - Benchmark mode and a committed benchmark map.
 - Two-stage pipeline: stage 1 signal (stencil provider) and stage 2 sensor (detector
   integration, deterministic NETD noise in kelvin, display mapping, palette).
@@ -49,8 +49,9 @@ Verify: the editor target compiles; all `InfraredSensor.*` tests pass.
 
 - `AInfraredSensor` capture: trimmed show flags (lighting, shadows, Lumen, ambient
   occlusion, reflections, fog and volumetrics, bloom, motion blur, depth of field, eye
-  adaptation, lens effects, vignette off), fixed exposure, bloom off,
-  `bExcludeFromSceneTextureExtents`. A `bTrimCapture` property allows comparison with the
+  adaptation, lens effects, vignette off), fixed exposure, bloom off. (Scene-texture extent
+  exclusion is not available in UE 5.5; see `design.md` section 2.2.) A `bTrimCapture`
+  property allows comparison with the
   untrimmed capture.
 - Default detector resolution 640×512.
 - Benchmark runner: a console command (`IR.Benchmark`) that sweeps detector resolutions
@@ -154,8 +155,8 @@ restrict redistribution.
 
 | Checkpoint | Status |
 | --- | --- |
-| 1. Pure helpers and unit tests | Built; awaiting build and test verification |
-| 2. Capture configuration and baseline benchmark | Planned |
+| 1. Pure helpers and unit tests | Done |
+| 2. Capture configuration and baseline benchmark | Built; baseline measured 2026-10-26; awaiting commit |
 | 3. Two-stage pipeline and simulation clock | Planned |
 | 4. Sensor component, environment, and multiple sensors | Planned |
 | 5. Runtime control, presets, and input | Planned |

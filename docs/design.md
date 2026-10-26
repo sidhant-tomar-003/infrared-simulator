@@ -58,6 +58,7 @@ palette applied. The two-stage split removes these limits.
 | `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Planned (Phase 3) |
 | `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Planned (Phase 5) |
 | `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
+| `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
 | `IIRFrameSink`, `UIRDisplaySink`, `UIRDiskSink` | Interface and implementations | Consume sensor frames. | Planned (display Phase 3, disk Phase 5) |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow` | Struct | Sensor preset rows. | Planned (Phase 3) |
@@ -80,9 +81,18 @@ provider (section 3).
 
 ### 2.2 Capture configuration
 
-Status: Planned (Phase 3). As built, the capture uses default show flags, the scene's
-automatic exposure, the default blendable location, and `SCS_FinalColorLDR` into a shared
-render-target asset.
+Status: in progress (Phase 3).
+
+- Built (checkpoint 2): trimmed show flags, fixed exposure, and bloom off, on
+  `AInfraredSensor`. `bTrimCapture` (default on) switches back to the
+  engine's default capture for cost comparison; the flag list is `TrimmedShowFlagNames` in
+  `InfraredSensorActor.cpp`, and a name missing from the running engine version is logged
+  and skipped.
+- Planned (checkpoint 3): blendable location, capture source, and capture cadence. As
+  built, the capture uses the default blendable location (after tonemapping),
+  `SCS_FinalColorLDR`, and capture every frame.
+- Planned (checkpoint 4): per-sensor targets. As built, the placed sensor writes into the
+  shared `RT_IRSensor` asset.
 
 - **Trimmed show flags.** The signal needs scene depth, the base pass (GBuffer for normals
   and the zero-touch provider), custom depth and stencil, and emissive (material-authored
@@ -107,8 +117,10 @@ render-target asset.
   reference hardware. When a preset combination exceeds the cap, `k` drops to the largest
   value within it (for example `k = 3` for the H30T at Reference fidelity) and the reduction
   is logged.
-- **Scene-texture extents.** Captures set `bExcludeFromSceneTextureExtents`, so a capture
-  larger than the beauty view does not enlarge the shared scene textures.
+- **Scene-texture extents.** A capture larger than the beauty view enlarges the shared
+  scene textures. UE 5.5 has no per-capture opt-out (`bExcludeFromSceneTextureExtents`
+  exists only in later engine versions), so in 5.5 the render-pixel cap is the control; the
+  opt-out is adopted when the minimum engine version rises (`backlog.md`).
 - **Per-sensor targets.** Each sensor creates its render targets at runtime. The shared
   `RT_IRSensor` asset is retired, because resizing an asset during play modifies the asset
   in the editor and lets sensors overwrite each other.
@@ -538,7 +550,7 @@ material instances (FR-28). Defaults are the C++ initializers (NFR-8).
 | Parameter | Unit / range | Default | Phase |
 | --- | --- | --- | --- |
 | `SensorPreset` | DataTable row | Boson+ 640, 50° | 3 |
-| `DetectorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1), default changes in 3 |
+| `DetectorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1); default and clamped setter (3) |
 | `SupersampleFactor` (`k`) | 1 to 4 | 1 | 3 |
 | `FrameRateHz` | 1 to 60 | 30 | 3 |
 | `BaseFOV` | horizontal degrees, 1 to 170 | from preset | Built (1) |
@@ -652,7 +664,8 @@ under about 2 ms even with every Phase 8 effect. Capture cost grows with effecti
 pixels (detector pixels times `k^2`) plus a fixed per-view cost, and depends heavily on the
 show flags.
 
-Provisional estimates for the reference hardware, until replaced by benchmark measurements.
+Provisional estimates for the reference hardware, made before any measurement. The measured
+baseline below supersedes them for the light benchmark scene.
 They scale from published UE5 results for the RTX 4060 Laptop GPU at 1080p native (62, 48,
 27, and 19 fps across low to cinematic presets in a dense UE5 title), with the beauty view
 of the current light test scene at about 12 ms:
@@ -667,6 +680,28 @@ of the current light test scene at about 12 ms:
 Recording with the beauty view disabled removes the beauty-view cost; the H30T at Standard
 fidelity is then estimated at about 25 ms per frame in a dense forest.
 
+#### Measured baseline (2026-10-26)
+
+Run `IRBenchmark_20261026-133336`: benchmark map `IRBenchmark` (engine content, light scene),
+standalone game at 1920×1080, D3D12, UE 5.5.4, reference hardware in maximum-performance
+power mode. 60 warm-up frames and
+301 measured frames per configuration (the runner recorded one extra frame per
+configuration in this run; corrected afterwards). GPU time covers the whole frame: the 1080p
+beauty view and the sensor capture.
+
+| Detector | Render pixels | GPU median, untrimmed | GPU median, trimmed | Trim saving | Frame median, trimmed |
+| --- | --- | --- | --- | --- | --- |
+| 640×512 | 0.33 MP | 10.12 ms | 8.71 ms | 1.41 ms | 9.84 ms |
+| 1280×1024 | 1.31 MP | 10.96 ms | 8.86 ms | 2.10 ms | 9.98 ms |
+| 2560×2048 | 5.24 MP | 15.86 ms | 9.51 ms | 6.35 ms | 10.53 ms |
+
+A linear fit over the three resolutions gives a marginal capture cost of about 1.17 ms per
+render megapixel untrimmed and 0.16 ms trimmed. The trimmed capture saves 1.4 ms at 640×512
+and 6.4 ms at 2560×2048, the stand-in for 1280×1024 at `k = 2`. In this light scene the
+estimates above overstate capture cost several times over; they remain the reference for
+dense scenes until the Phase 9 forest variant is measured. Every configuration exceeds the
+NFR-3 live floor of 20 fps by a wide margin.
+
 ### 10.2 Levers
 
 - Trimmed show flags (section 2.2), the largest single saving.
@@ -674,18 +709,38 @@ fidelity is then estimated at about 25 ms per frame in a dense forest.
 - Supersample factor `k`, the main quality-for-cost dial.
 - Beauty view disabled during recording.
 - Tag minority surfaces only (section 2.3).
-- Scene-texture extents exclusion and the render-pixel cap for video memory.
+- The render-pixel cap for video memory (and, on later engine versions, scene-texture
+  extent exclusion).
 
 ### 10.3 Benchmark mode
 
-Status: Planned (Phase 3).
+Status: resolution sweep built (Phase 3, checkpoint 2); preset sweep and video memory
+planned (checkpoint 6).
 
-A committed benchmark map (`Plugins/InfraredSensor/Content/Maps/IRBenchmark`, with a dense
-forest variant in Phase 9) and a fixed camera sequence. The benchmark renders each
-combination of sensor and fidelity preset and writes one CSV row per frame: preset names,
-frame index, GPU time, game-thread time, render-thread time, and video memory in use. The
-power mode is recorded in the run's header. Measured medians replace the estimates in
-section 10.1.
+`UIRBenchmarkSubsystem` runs a sweep during play, started from the console:
+`IR.Benchmark [MeasuredFrames=300] [WarmupFrames=60]`. It acts on the first
+`AInfraredSensor` in the world:
+
+- Configurations: detector resolutions 640×512, 1280×1024, and 2560×2048 (standing in for
+  1280×1024 at `k = 2` until the supersampled pipeline exists), each with the capture
+  untrimmed and trimmed.
+- Per configuration: the warm-up frames are discarded (they also absorb the latency of GPU
+  timing), then the measured frames are recorded while the sensor turns through one full
+  yaw revolution, stepped per frame so every configuration renders the same views.
+- Frame-rate limits (`t.MaxFPS`, `r.VSync`) are lifted during the run and restored after it,
+  together with the sensor's resolution, trim, and rotation. GPU time is unaffected by frame
+  caps; frame time is not.
+- Output in `Saved/IRBenchmarks/`: `IRBenchmark_<time>_frames.csv` (one row per measured
+  frame: `config`, `detector_x`, `detector_y`, `trimmed`, `frame`, `frame_ms`, `game_ms`,
+  `render_ms`, `gpu_ms`), `_summary.csv` (per configuration: medians of each time and the
+  95th-percentile GPU time), and `_info.txt` (engine version, RHI, map, viewport size, frame
+  counts). The power mode is recorded by hand.
+
+Runs use the committed benchmark map (`Plugins/InfraredSensor/Content/Maps/IRBenchmark`,
+engine content only; a dense forest variant follows in Phase 9), in a standalone game at
+1920×1080, with the laptop on mains power. GPU time is the cost measure; it covers the
+whole frame, so the difference between the untrimmed and trimmed rows is the capture
+saving. Measured medians replace the estimates in section 10.1.
 
 ## 11. Resolution- and range-agnostic strategy
 
@@ -710,8 +765,8 @@ Plugins/InfraredSensor/
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
-              InfraredScenarioTypes.h, IRMath.h
-    Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp,
+              InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h
+    Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
               Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
               Tests/IRMathTests.cpp
   Content/
@@ -849,3 +904,6 @@ automation tests (NFR-8).
   exists, then radiance, reproducing sub-pixel hot-target dominance.
 - **2026-10-20** New types use the `IR` prefix; `AInfraredSensor` and `FInfraredSensorMath`
   keep their names.
+- **2026-10-25** Scene-texture extent exclusion is not used: the per-capture property is
+  absent from UE 5.5. The render-pixel cap limits capture memory instead; the property is
+  adopted when the minimum engine version rises.

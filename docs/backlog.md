@@ -53,3 +53,9 @@ image sequences.
 
 Run render mode and the disk sink outside the editor, which needs settings and encoder
 discovery that do not depend on editor-only configuration.
+
+## Scene-texture extent exclusion
+
+Set `bExcludeFromSceneTextureExtents` on sensor captures once the minimum supported engine
+version includes it, so a capture larger than the beauty view does not enlarge the shared
+scene textures (`design.md` section 2.2). UE 5.5 does not have the property.

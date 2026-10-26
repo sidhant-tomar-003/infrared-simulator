@@ -328,7 +328,7 @@ the verification gate moved to Phases 4 and 6.
 ### Phase 3: Pipeline refactor and runtime control
 
 - Capture configuration: trimmed show flags, fixed exposure, per-sensor runtime render
-  targets, scene-texture extent exclusion.
+  targets.
 - Benchmark mode and a committed benchmark map.
 - Two-stage pipeline: stage 1 signal (stencil provider) and stage 2 sensor (detector
   integration, deterministic NETD noise in Kelvin, display mapping, palette).
