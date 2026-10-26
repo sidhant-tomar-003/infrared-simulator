@@ -4,7 +4,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "IRBenchmarkSubsystem.generated.h"
 
-class AInfraredSensor;
+class UIRSensorComponent;
 
 /** One benchmark configuration: a detector resolution with the capture trimmed or untrimmed. */
 struct FIRBenchmarkConfig
@@ -25,7 +25,7 @@ struct FIRBenchmarkSamples
 /**
  * Benchmark runner (docs/design.md section 10.3). Started during play with the console
  * command IR.Benchmark [MeasuredFrames] [WarmupFrames]. For each configuration it applies the
- * detector resolution and capture trim to the first AInfraredSensor in the world, turns the
+ * detector resolution and capture trim to the first IR sensor (UIRSensorComponent) in the world, turns the
  * sensor through one full yaw revolution, discards the warm-up frames, and records per-frame
  * timings. Results go to Saved/IRBenchmarks/ as a per-frame CSV, a summary CSV, and a text
  * file describing the run. The sensor's resolution, trim, and rotation are restored at the end.
@@ -59,7 +59,7 @@ private:
 	void FinishBenchmark(bool bCompleted);
 	void WriteResults() const;
 
-	TWeakObjectPtr<AInfraredSensor> Sensor;
+	TWeakObjectPtr<UIRSensorComponent> Sensor;
 	TArray<FIRBenchmarkConfig> Configs;
 	TArray<FIRBenchmarkSamples> Samples;
 	TArray<FString> SummaryRows;

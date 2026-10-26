@@ -179,6 +179,18 @@ struct FIRDisplay
 		const float V = FMath::Clamp(0.5f + DeltaT / Span, 0.0f, 1.0f);
 		return FInfraredSensorMath::ApplyPalette(FInfraredSensorMath::ApplyGrade(V, Gain, Level), PaletteIndex);
 	}
+
+	/**
+	 * UV of the centre of the detector that contains UV, for nearest-filtered display through a
+	 * bilinear sampler (FR-25). Size is the detector resolution. Mirrors IR_NearestSampleUV in
+	 * IRDisplay.ush.
+	 */
+	static FVector2f NearestSampleUV(const FVector2f& UV, const FVector2f& Size)
+	{
+		const float DetectorX = FMath::Min(FMath::FloorToFloat(UV.X * Size.X), Size.X - 1.0f);
+		const float DetectorY = FMath::Min(FMath::FloorToFloat(UV.Y * Size.Y), Size.Y - 1.0f);
+		return FVector2f((DetectorX + 0.5f) / Size.X, (DetectorY + 0.5f) / Size.Y);
+	}
 };
 
 /** Runtime parameter validation (docs/design.md section 7.2). */

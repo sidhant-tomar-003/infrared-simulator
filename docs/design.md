@@ -32,9 +32,9 @@ Each sensor owns its stage 1 and stage 2 resources; the world layer is shared by
 sensors (FR-4). Stage 1 depends on the scene. Stage 2 depends only on the stage 1 output,
 the sensor parameters, and the clock, so sensor effects are testable without a scene.
 
-Status: Built (Phase 3, checkpoint 3) for stages 1 and 2 and the clock, inside
-`AInfraredSensor`; the component, world environment, and display sink split follows in
-checkpoint 4. Phases 1 and 2 ran one post-process material (`M_IRPostProcess`, math in
+Status: Built (Phase 3): stages 1 and 2 and the clock in checkpoint 3; the sensor
+component, world environment, and display sink in checkpoint 4. Recording drivers and the
+disk sink follow in Phase 5. Phases 1 and 2 ran one post-process material (`M_IRPostProcess`, math in
 `IRPostProcess.ush`, both retired in checkpoint 3) that computed the signal, noise,
 grading, and palette in a single pass, with all runtime parameters in `MPC_IRSensor`. The
 single pass cannot supersample (noise would land on the render grid,
@@ -54,14 +54,14 @@ palette applied. The two-stage split removes these limits.
 
 | Component | Kind | Responsibility | Status |
 | --- | --- | --- | --- |
-| `UIRSensorComponent` | Scene component | Owns the capture, stage 1 and stage 2 materials and targets, sensor parameters and setters. Attaches to any rig. | Planned (Phase 3) |
-| `AInfraredSensor` | Actor | Placement wrapper around `UIRSensorComponent`. | Built (Phase 1; runs the two-stage pipeline since Phase 3 checkpoint 3); reduced to a wrapper in checkpoint 4 |
-| `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Planned (Phase 3) |
+| `UIRSensorComponent` | Scene component | Creates and owns its scene capture, the stage 1 and stage 2 material instances and targets, and the sensor parameters; calls its frame sinks after each frame. Attaches to any rig and looks along +X. | Built (Phase 3, checkpoint 4); validated setters in checkpoint 5 |
+| `AInfraredSensor` | Actor | Placement wrapper: root `UIRSensorComponent` and an editor-only arrow along the view direction. | Built (Phase 1; a wrapper since Phase 3 checkpoint 4) |
+| `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Built (Phase 3, checkpoint 4); Sequencer keys in checkpoint 5 |
 | `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Built (Phase 3, checkpoint 3; realtime mode) |
 | `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Planned (Phase 5) |
 | `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
 | `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
-| `IIRFrameSink`, `UIRDisplaySink`, `UIRDiskSink` | Interface and implementations | Consume sensor frames. | Planned (display Phase 3, disk Phase 5) |
+| `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4); disk sink Phase 5 |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow` | Struct | Sensor preset rows. | Planned (Phase 3) |
 | `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Planned (shared Phase 3, recording and local settings Phase 5) |
@@ -83,18 +83,11 @@ provider (section 3).
 
 ### 2.2 Capture configuration
 
-Status: in progress (Phase 3).
-
-- Built (checkpoint 2): trimmed show flags, fixed exposure, and bloom off, on
-  `AInfraredSensor`. `bTrimCapture` (default on) switches back to the
-  engine's default capture for cost comparison; the flag list is `TrimmedShowFlagNames` in
-  `InfraredSensorActor.cpp`, and a name missing from the running engine version is logged
-  and skipped.
-- Planned (checkpoint 3): blendable location, capture source, and capture cadence. As
-  built, the capture uses the default blendable location (after tonemapping),
-  `SCS_FinalColorLDR`, and capture every frame.
-- Planned (checkpoint 4): per-sensor targets. As built, the placed sensor writes into the
-  shared `RT_IRSensor` asset.
+Status: Built (Phase 3, checkpoints 2 to 4). The sensor component creates its scene capture
+at BeginPlay and configures it in C++ (`IRSensorComponent.cpp`). `bTrimCapture` (default
+on) switches back to the engine's default capture for cost comparison; the flag list is
+`TrimmedShowFlagNames`, and a name missing from the running engine version is logged and
+skipped. The render-pixel cap arrives in checkpoint 5.
 
 - **Trimmed show flags.** The signal needs scene depth, the base pass (GBuffer for normals
   and the zero-touch provider), custom depth and stencil, and emissive (material-authored
@@ -128,10 +121,9 @@ Status: in progress (Phase 3).
   opt-out is adopted when the minimum engine version rises (`backlog.md`).
 - **Per-sensor targets.** Each sensor creates its render targets at runtime. The shared
   `RT_IRSensor` asset is retired, because resizing an asset during play modifies the asset
-  in the editor and lets sensors overwrite each other. Built (checkpoint 3) for the signal
-  and radiometric targets; the display target still uses an assigned `RenderTarget` asset
-  when one is set, so `WBP_IRDisplay` keeps working until the display sink replaces it
-  (checkpoint 4).
+  in the editor and lets sensors overwrite each other. Built (checkpoint 4): signal,
+  radiometric, and display targets are all created per sensor; the display target is
+  bilinear-filtered for the display widget, the others nearest.
 - **Cadence.** `bCaptureEveryFrame` is off. The sensor calls `CaptureScene()` only when its
   frame index advances (section 5.1). Built (checkpoint 3).
 - **Persistent view state.** `bAlwaysPersistRenderingState` is on. The engine adds a
@@ -264,11 +256,13 @@ are in `Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`.
   scalars and vectors but not textures, so the texture is bound on each sensor's dynamic
   material instance.
 - Stencil 255 is the material-authored marker and bypasses the lookup. Any other stencil
-  at or beyond `N` reads the background class. As built, such values clamp to the last row
-  through the sampler; Phase 3 changes this to the background class.
-- The scenario is a property of the world, not of a sensor. In Phase 3 the profile and the
-  texture move from `AInfraredSensor` to `AIRThermalEnvironment`, and all sensors share the
-  texture.
+  at or beyond `N` reads the background class (since Phase 3; Phase 2 clamped to the last
+  row through the sampler).
+- The scenario is a property of the world, not of a sensor. Since Phase 3 checkpoint 4 the
+  profile and the texture belong to `AIRThermalEnvironment`, which builds the texture once
+  and rebuilds it only when the profile changes; every sensor binds the same texture on its
+  stage 1 instance. Without an environment, sensors set `NumClasses` to 0 and stage 1 uses
+  its luminance fallback.
 - The solar and thermal-inertia fields are added to the row struct with section 3.5, which
   re-imports the CSV and extends the load-and-assert test.
 
@@ -326,6 +320,18 @@ temperature, all driven by simulation time (section 5):
 
 Event-driven thermal history (a surface shaded an hour ago, an engine cooling after
 shutoff) needs a stateful transient simulation and is out of scope.
+
+Open questions, to settle at the start of Phase 7:
+
+- **Clock to time of day.** How simulation time drives `TimeOfDay` (FR-16, FR-31). The
+  likely form is a start time and a rate on `AIRThermalEnvironment`,
+  `TimeOfDay = (StartTimeOfDay + SimTime * TimeOfDayRate / 3600) mod 24`, with rate 1 for real
+  time, larger rates for compressed days, and 0 to hold a fixed hour. A fixed hour keyed
+  directly in Sequencer is the alternative for replays.
+- **Ambient and time of day.** Whether `AmbientTemp` stays an authored value or becomes a
+  function of `TimeOfDay` (the "master dial" of term 1), for example a daily curve set by
+  a minimum, a maximum, and the hour of the peak. If derived, an override keeps a directly
+  authored ambient available for tests and fixed-condition scenarios.
 
 ### 3.6 Radiometry and range
 
@@ -508,7 +514,15 @@ reproduces zoom, palette, ambient, and other changes.
 `IIRFrameSink` receives each sensor frame: sensor identity, frame index, simulation time,
 pose, a parameter snapshot, and the stage 2 targets.
 
-- **Display sink.** Binds the display target to a widget (Phase 3).
+- **Display sink.** Built (Phase 3, checkpoint 4): `UIRDisplayWidget`, the C++ base class of
+  `WBP_IRDisplay`. It shows one sensor's display target in an Image named `SensorImage`
+  through `M_IRDisplayUI`, upscaled with nearest or bilinear filtering (FR-25,
+  `IRDisplay.ush`). The sensor is set with `SetSensor`, or else found at construction: the
+  first sensor whose owning actor has the widget's `SensorTag`, or the first sensor in the
+  world. Sinks are called on the game thread after a frame is queued for rendering; a sink
+  that keeps data must copy it before the next frame. The frame carries the sensor, frame
+  index, simulation time, pose, horizontal field of view, and both stage 2 targets; the
+  parameter snapshot arrives with the disk sink.
 - **Disk sink.** Reads targets back with `FRHIGPUTextureReadback` (asynchronous; the copy is
   polled, not waited on) and writes files through the engine's ImageWriteQueue module. A
   bounded number of frames is in flight. In fixed-step mode a full queue holds the next
@@ -564,17 +578,19 @@ option is recorded in `backlog.md`.
 
 World parameters live on `AIRThermalEnvironment` and are written to `MPC_IRWorld`; sensor
 parameters live on each `UIRSensorComponent` and are written to that sensor's dynamic
-material instances (FR-28). Defaults are the C++ initializers (NFR-8). As of checkpoint 3
-the sensor parameters are already per sensor, set on `AInfraredSensor`'s material
-instances; `AmbientTemp` is the only value still written to `MPC_IRSensor`, until the world
-environment and `MPC_IRWorld` arrive in checkpoint 4.
+material instances (FR-28). Defaults are the C++ initializers (NFR-8). Built (checkpoint 4):
+`MPC_IRWorld` holds only the world scalars built so far (`AmbientTemp`); each phase adds its
+own. The environment ticks before the sensors (`TG_PrePhysics` against
+`TG_PostUpdateWork`), so a sensor frame always uses the current frame's world values. The
+sensor ticks after movement and animation, so its capture uses the rig's final pose for the
+frame.
 
 #### World parameters
 
 | Parameter | Unit / range | Default | Phase |
 | --- | --- | --- | --- |
-| `AmbientTemp` | °C, -50 to 60 | 15 | Built (2), moves in 3 |
-| `ScenarioProfile` | DataTable (not an MPC value) | Forest | Built (2), moves in 3 |
+| `AmbientTemp` | °C, -50 to 60 | 15 | Built (2; on the environment since 3) |
+| `ScenarioProfile` | DataTable (not an MPC value) | Forest (`DT_Scenario_Forest`) | Built (2; on the environment since 3) |
 | `ThermalMode` | bool | off | 6 |
 | `TimeOfDay` | h, 0 to 24 | 12 | 7 |
 | `SunDirection` | unit vector | from level light | 7 |
@@ -757,7 +773,7 @@ planned (checkpoint 6).
 
 `UIRBenchmarkSubsystem` runs a sweep during play, started from the console:
 `IR.Benchmark [MeasuredFrames=300] [WarmupFrames=60]`. It acts on the first
-`AInfraredSensor` in the world:
+`UIRSensorComponent` in the world:
 
 - Configurations: detector resolutions 640×512, 1280×1024, and 2560×2048 (standing in for
   1280×1024 at `k = 2` until the supersampled pipeline exists), each with the capture
@@ -766,10 +782,10 @@ planned (checkpoint 6).
   timing), then the measured frames are recorded while the sensor turns through one full
   yaw revolution, stepped per frame so every configuration renders the same views.
 - Frame-rate limits (`t.MaxFPS`, `r.VSync`) are lifted during the run and restored after it,
-  together with the sensor's resolution, trim, and rotation. GPU time is unaffected by frame
+  together with the sensor's resolution, trim, and world rotation. GPU time is unaffected by frame
   caps; frame time is not.
 - The sensor renders a frame on every engine tick during the run
-  (`AInfraredSensor::SetRenderEveryTick`), so each measured frame includes one capture, as
+  (`UIRSensorComponent::SetRenderEveryTick`), so each measured frame includes one capture, as
   in the checkpoint 2 baseline. Without it, the frame-rate gating of section 5.1 leaves most
   measured frames without a capture. The preset sweep (checkpoint 6) also measures at the
   sensor's own rate.
@@ -804,30 +820,31 @@ Built (Phases 1 and 2, and Phase 3 so far):
 Plugins/InfraredSensor/
   InfraredSensor.uplugin
   Data/Scenarios/ScenarioForest.csv
-  Shaders/IRCommon.ush, IRSignal.ush, IRSensor.ush
+  Shaders/IRCommon.ush, IRSignal.ush, IRSensor.ush, IRDisplay.ush
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
               InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h,
-              IRSimClockSubsystem.h
+              IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
+              IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
-              IRSimClockSubsystem.cpp, Tests/InfraredSensorMathTests.cpp,
+              IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
+              IRDisplayWidget.cpp, Tests/InfraredSensorMathTests.cpp,
               Tests/InfraredScenarioTests.cpp, Tests/IRMathTests.cpp
   Content/
-    MPC_IRSensor, M_IRSignal, M_IRSensorStage, RT_IRSensor, WBP_IRDisplay,
-    Scenarios/ScenarioForest, Maps/IRBenchmark
+    MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
+    Scenarios/DT_Scenario_Forest, Maps/IRBenchmark
 ```
 
 Planned:
 
 - `Data/Sensors/SensorPresets.csv` (Phase 3).
-- Source: `IRSensorComponent`, `IRThermalEnvironment`, `IRSensorTypes` (presets, frame structs), `IRFrameSink`, `IRDisplaySink` (Phase 3);
-  `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorSettings` (Phase 5).
-- Content (Phase 3): `MPC_IRSensor` is narrowed to world parameters and renamed `MPC_IRWorld`; `RT_IRSensor`
-  is removed; `Scenarios/ScenarioForest` is renamed `DT_Scenario_Forest`;
-  `Sensors/DT_SensorPresets`; `Input/IMC_IRSensorDefault` and input actions. Phase 6: `MF_IRAuthoredThermal`.
-- Module dependencies added as features land: `EnhancedInput`, `DeveloperSettings`
-  (Phase 3); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
+- Source: sensor preset rows in `IRSensorTypes`, `IRSensorSettings` (Phase 3, checkpoint 5);
+  `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorLocalSettings` (Phase 5).
+- Content: `Sensors/DT_SensorPresets`, `Input/IMC_IRSensorDefault` and input actions
+  (Phase 3, checkpoint 5); `MF_IRAuthoredThermal` (Phase 6).
+- Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
+  4); `EnhancedInput`, `DeveloperSettings` (Phase 3); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
   (Phase 5). Editor-only integration, if any, goes in a separate `InfraredSensorEditor`
   module.
 
@@ -964,3 +981,14 @@ automation tests (NFR-8).
 - **2026-10-26** The display is shown in widgets through `M_IRDisplayUI`, a user-interface
   material that ignores alpha, because stage 2 leaves the display target's alpha at 0 and an
   Image bound to the render target directly drew nothing.
+- **2026-10-26** The sensor component creates its own scene capture at BeginPlay rather
+  than being one, so its public surface is only sensor parameters and every capture setting
+  stays in C++. The cost is no in-editor frustum; the wrapper actor shows an editor-only
+  arrow instead.
+- **2026-10-26** Default material, collection, and scenario references are set in C++
+  constructors, so a newly placed sensor, environment, or display widget works without
+  setup; the load-and-assert tests (Phase 4) guard the asset paths.
+- **2026-10-26** The display widget finds its sensor by actor tag, or takes the first sensor,
+  so a level can show a sensor without Blueprint wiring; `SetSensor` overrides it.
+  Nearest-filtered display snaps the UV to detector centres in the material, so one bilinear
+  target serves both filters and the filter changes without recreating the target.

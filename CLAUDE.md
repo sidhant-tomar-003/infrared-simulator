@@ -11,7 +11,7 @@ are authoritative; read them before changing anything.
 
 - `README.md` - overview and status.
 - `docs/requirements.md` - scope, functional and non-functional requirements, roadmap.
-- `docs/design.md` - architecture, thermal/sensor model, MPC schema, plugin layout.
+- `docs/design.md` - architecture, thermal/sensor model, parameters, plugin layout.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes.
 - `docs/phase-3-plan.md` - Phase 3 checkpoint plan and status.
 - `docs/ci-plan.md` - CI/CD plan.
@@ -21,7 +21,8 @@ are authoritative; read them before changing anything.
 ## Layout
 
 - `Plugins/InfraredSensor/` is the deliverable: `Source/` (C++), `Shaders/` (`.ush`),
-  `Content/` (MPC, material, render target, widget).
+  `Content/` (world parameter collection, pipeline and display materials, display widget,
+  scenario DataTable, benchmark map).
 - The project-level `Content/` is not tracked; the demo/test map is local only.
 
 ## Build

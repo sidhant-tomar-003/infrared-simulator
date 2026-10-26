@@ -4,7 +4,7 @@
 #include "Engine/DataTable.h"
 #include "InfraredScenarioTypes.generated.h"
 
-/** Temperature provider selection. Mirrors the MPC `ProviderMode` scalar (0/1/2). */
+/** Temperature provider selection, a per-sensor parameter (the ProviderMode scalar of M_IRSignal, 0/1/2). */
 UENUM(BlueprintType)
 enum class EIRProviderMode : uint8
 {

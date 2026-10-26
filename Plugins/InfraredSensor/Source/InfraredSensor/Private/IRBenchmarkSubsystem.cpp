@@ -1,13 +1,13 @@
 #include "IRBenchmarkSubsystem.h"
 
-#include "InfraredSensorActor.h"
+#include "IRSensorComponent.h"
 #include "InfraredSensorModule.h"
 
 #include "CoreGlobals.h"
 #include "DynamicRHI.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
+#include "UObject/UObjectIterator.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/App.h"
@@ -79,13 +79,21 @@ bool UIRBenchmarkSubsystem::StartBenchmark(int32 InMeasuredFrames, int32 InWarmu
 		return false;
 	}
 
-	TActorIterator<AInfraredSensor> It(GetWorld());
-	if (!It)
+	UIRSensorComponent* Found = nullptr;
+	for (TObjectIterator<UIRSensorComponent> It; It; ++It)
 	{
-		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Benchmark: no AInfraredSensor in this world."));
+		if (IsValid(*It) && It->GetWorld() == GetWorld() && !It->IsTemplate())
+		{
+			Found = *It;
+			break;
+		}
+	}
+	if (!Found)
+	{
+		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Benchmark: no IR sensor in this world."));
 		return false;
 	}
-	Sensor = *It;
+	Sensor = Found;
 
 	MeasuredFrames = FMath::Max(1, InMeasuredFrames);
 	WarmupFrames = FMath::Max(0, InWarmupFrames);
@@ -102,7 +110,7 @@ bool UIRBenchmarkSubsystem::StartBenchmark(int32 InMeasuredFrames, int32 InWarmu
 
 	OriginalResolution = Sensor->GetSensorResolution();
 	bOriginalTrim = Sensor->IsCaptureTrimmed();
-	OriginalRotation = Sensor->GetActorRotation();
+	OriginalRotation = Sensor->GetComponentRotation();
 	bOriginalRenderEveryTick = Sensor->IsRenderingEveryTick();
 
 	// The sensor normally renders only when its frame index advances (docs/design.md section
@@ -133,7 +141,7 @@ void UIRBenchmarkSubsystem::ApplyConfig(int32 Index)
 {
 	ConfigIndex = Index;
 	FrameInConfig = 0;
-	if (AInfraredSensor* Target = Sensor.Get())
+	if (UIRSensorComponent* Target = Sensor.Get())
 	{
 		Target->SetSensorResolution(Configs[Index].Detector);
 		Target->SetTrimCapture(Configs[Index].bTrimmed);
@@ -147,7 +155,7 @@ void UIRBenchmarkSubsystem::Tick(float DeltaTime)
 		return;
 	}
 
-	AInfraredSensor* Target = Sensor.Get();
+	UIRSensorComponent* Target = Sensor.Get();
 	if (!Target)
 	{
 		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Benchmark: the sensor was destroyed; sweep aborted."));
@@ -180,7 +188,7 @@ void UIRBenchmarkSubsystem::Tick(float DeltaTime)
 	// One full yaw revolution per configuration, stepped per frame (not per second), so every
 	// configuration renders the same sequence of views whatever its frame rate.
 	const double Turn = static_cast<double>(FrameInConfig) / static_cast<double>(FramesPerConfig);
-	Target->SetActorRotation(OriginalRotation + FRotator(0.0, 360.0 * Turn, 0.0));
+	Target->SetWorldRotation(OriginalRotation + FRotator(0.0, 360.0 * Turn, 0.0));
 	++FrameInConfig;
 }
 
@@ -210,11 +218,11 @@ void UIRBenchmarkSubsystem::FinishBenchmark(bool bCompleted)
 {
 	bRunning = false;
 
-	if (AInfraredSensor* Target = Sensor.Get())
+	if (UIRSensorComponent* Target = Sensor.Get())
 	{
 		Target->SetSensorResolution(OriginalResolution);
 		Target->SetTrimCapture(bOriginalTrim);
-		Target->SetActorRotation(OriginalRotation);
+		Target->SetWorldRotation(OriginalRotation);
 		Target->SetRenderEveryTick(bOriginalRenderEveryTick);
 	}
 	if (IConsoleVariable* MaxFps = FindCVar(TEXT("t.MaxFPS")))

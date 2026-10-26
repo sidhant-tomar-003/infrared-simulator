@@ -8,7 +8,8 @@ public class InfraredSensor : ModuleRules
 
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
-			"Core"
+			"Core",
+			"UMG" // IRDisplayWidget.h derives from UUserWidget
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
@@ -17,7 +18,9 @@ public class InfraredSensor : ModuleRules
 			"Engine",
 			"RenderCore",
 			"RHI",
-			"Projects"
+			"Projects",
+			"Slate",
+			"SlateCore"
 		});
 	}
 }

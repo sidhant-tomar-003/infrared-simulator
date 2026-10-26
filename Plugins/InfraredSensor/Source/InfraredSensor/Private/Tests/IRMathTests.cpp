@@ -227,4 +227,22 @@ bool FIRDisplayValueTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRDisplayNearestTest, "InfraredSensor.Display.NearestSample", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIRDisplayNearestTest::RunTest(const FString& Parameters)
+{
+	const FVector2f Size(640.0f, 512.0f);
+	const FVector2f First = FIRDisplay::NearestSampleUV(FVector2f(0.0f, 0.0f), Size);
+	TestEqual(TEXT("UV 0 snaps to the first detector centre (x)"), First.X, 0.5f / 640.0f, 1e-7f);
+	TestEqual(TEXT("UV 0 snaps to the first detector centre (y)"), First.Y, 0.5f / 512.0f, 1e-7f);
+	const FVector2f Last = FIRDisplay::NearestSampleUV(FVector2f(1.0f, 1.0f), Size);
+	TestEqual(TEXT("UV 1 stays in the last detector (x)"), Last.X, 639.5f / 640.0f, 1e-6f);
+	TestEqual(TEXT("UV 1 stays in the last detector (y)"), Last.Y, 511.5f / 512.0f, 1e-6f);
+	const FVector2f InsideA = FIRDisplay::NearestSampleUV(FVector2f(10.1f / 640.0f, 0.5f), Size);
+	const FVector2f InsideB = FIRDisplay::NearestSampleUV(FVector2f(10.9f / 640.0f, 0.5f), Size);
+	TestEqual(TEXT("points inside one detector share its centre"), InsideA.X, InsideB.X);
+	TestEqual(TEXT("that centre is detector 10"), InsideA.X, 10.5f / 640.0f, 1e-6f);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

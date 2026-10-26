@@ -109,10 +109,18 @@ the CPU, so it moves to the Phase 4 functional tests (`design.md` section 14).
 - Asset housekeeping: `ScenarioForest` renamed `DT_Scenario_Forest`; `RT_IRSensor`
   removed.
 
+- As built, also: the sensor ticks in `TG_PostUpdateWork` (final pose of the frame) and the
+  environment in `TG_PrePhysics`; default asset references are set in C++; the display
+  widget finds its sensor by actor tag and offers nearest or bilinear upscaling (FR-25,
+  `IRDisplay.ush`, unit test `InfraredSensor.Display.NearestSample`); the benchmark acts on
+  the first sensor component.
+
 Verify: two sensors in one world with different palettes, NETD, and detector formats
-render at the same time; changing ambient on the environment affects both; the placed
-actor in the demo map is set up again (its Phase 2 property values reset when the
-properties move to the component).
+render at the same time; clearing the environment's scenario profile during play switches
+both to the luminance fallback (ambient changes show only in the radiometric output, which
+becomes inspectable with the disk sink in Phase 5); the placed actors in the demo and
+benchmark maps are set up again (their earlier property values reset when the properties
+move to the component).
 
 ### Checkpoint 5: Runtime control, presets, and input
 
@@ -172,6 +180,6 @@ restrict redistribution.
 | 1. Pure helpers and unit tests | Done |
 | 2. Capture configuration and baseline benchmark | Done |
 | 3. Two-stage pipeline and simulation clock | Done |
-| 4. Sensor component, environment, and multiple sensors | Planned |
+| 4. Sensor component, environment, and multiple sensors | Implemented; awaiting build and in-editor verification |
 | 5. Runtime control, presets, and input | Planned |
 | 6. Preset benchmark and Phase 3 sign-off | Planned |
