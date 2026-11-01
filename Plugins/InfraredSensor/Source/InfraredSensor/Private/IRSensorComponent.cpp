@@ -3,10 +3,12 @@
 #include "InfraredSensorModule.h"
 #include "IRFrameSink.h"
 #include "IRMath.h"
+#include "IRSensorSettings.h"
 #include "IRSimClockSubsystem.h"
 #include "IRThermalEnvironment.h"
 
 #include "Components/SceneCaptureComponent2D.h"
+#include "Engine/DataTable.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
@@ -159,7 +161,7 @@ void UIRSensorComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 
 	EnsureTargets();
-	Capture->FOVAngle = FInfraredSensorMath::ComputeFOV(BaseFOV, Zoom, ZoomMin, ZoomMax);
+	Capture->FOVAngle = GetEffectiveFOV();
 
 	if (!AppliedTrim.IsSet() || AppliedTrim.GetValue() != bTrimCapture)
 	{
@@ -176,17 +178,227 @@ void UIRSensorComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 }
 
+#if WITH_EDITOR
+void UIRSensorComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	// Choosing a preset in the details panel fills in its values.
+	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UIRSensorComponent, SensorPreset))
+	{
+		ApplySensorPresetRow(SensorPreset);
+	}
+}
+#endif
+
+void UIRSensorComponent::NotifySettingsChanged()
+{
+	OnSettingsChanged.Broadcast(this);
+}
+
+bool UIRSensorComponent::ApplySensorPresetRow(FName PresetName)
+{
+	const UDataTable* Table = GetDefault<UIRSensorSettings>()->LoadSensorPresetTable();
+	const FIRSensorPresetRow* Row = Table ? Table->FindRow<FIRSensorPresetRow>(PresetName, TEXT("UIRSensorComponent::ApplySensorPreset"), false) : nullptr;
+	if (!Row)
+	{
+		UE_LOG(LogInfraredSensor, Warning, TEXT("%s: sensor preset '%s' not found in %s."), *GetReadableName(), *PresetName.ToString(), Table ? *Table->GetName() : TEXT("the preset table (missing; see Project Settings, Plugins, IR Sensor)"));
+		return false;
+	}
+
+	SensorPreset = PresetName;
+	SensorResolution = FIntPoint(
+		FMath::Clamp(Row->DetectorX, MinDetectorSize, MaxDetectorSize),
+		FMath::Clamp(Row->DetectorY, MinDetectorSize, MaxDetectorSize));
+	FrameRateHz = FIRParamRange::ClampFinite(Row->FrameRateHz, MinFrameRateHz, MaxFrameRateHz, FrameRateHz);
+	NETD = FIRParamRange::ClampFinite(Row->NETD_K, 0.0f, MaxNETD, NETD);
+	BaseFOV = FIRParamRange::ClampFinite(Row->HFOVDeg, MinBaseFOV, MaxBaseFOV, BaseFOV);
+	return true;
+}
+
+bool UIRSensorComponent::ApplySensorPreset(FName PresetName)
+{
+	if (!ApplySensorPresetRow(PresetName))
+	{
+		return false;
+	}
+	NotifySettingsChanged();
+	return true;
+}
+
+TArray<FName> UIRSensorComponent::GetSensorPresetNames() const
+{
+	const UDataTable* Table = GetDefault<UIRSensorSettings>()->LoadSensorPresetTable();
+	return Table ? Table->GetRowNames() : TArray<FName>();
+}
+
+void UIRSensorComponent::SetFidelity(EIRFidelity NewFidelity)
+{
+	const int32 Factor = FIRFidelity::SupersampleFactor(NewFidelity);
+	if (Factor > 0)
+	{
+		SetSupersampleFactor(Factor);
+	}
+}
+
+EIRFidelity UIRSensorComponent::GetFidelity() const
+{
+	return FIRFidelity::FromSupersampleFactor(SupersampleFactor);
+}
+
 void UIRSensorComponent::SetSensorResolution(FIntPoint NewResolution)
 {
-	SensorResolution = FIntPoint(
+	const FIntPoint Clamped(
 		FMath::Clamp(NewResolution.X, MinDetectorSize, MaxDetectorSize),
 		FMath::Clamp(NewResolution.Y, MinDetectorSize, MaxDetectorSize));
+	if (Clamped != SensorResolution)
+	{
+		SensorResolution = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetSupersampleFactor(int32 NewFactor)
+{
+	const int32 Clamped = FMath::Clamp(NewFactor, MinSupersampleFactor, MaxSupersampleFactor);
+	if (Clamped != SupersampleFactor)
+	{
+		SupersampleFactor = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+int32 UIRSensorComponent::GetEffectiveSupersampleFactor() const
+{
+	const int32 Requested = FMath::Clamp(SupersampleFactor, MinSupersampleFactor, MaxSupersampleFactor);
+	return FIRSampling::CapSupersampleFactor(GetClampedDetector(), Requested, GetDefault<UIRSensorSettings>()->GetMaxRenderPixels());
+}
+
+void UIRSensorComponent::SetFrameRateHz(float NewRateHz)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewRateHz, MinFrameRateHz, MaxFrameRateHz, FrameRateHz);
+	if (Clamped != FrameRateHz)
+	{
+		FrameRateHz = Clamped;
+		NotifySettingsChanged();
+	}
 }
 
 void UIRSensorComponent::SetTrimCapture(bool bTrim)
 {
-	bTrimCapture = bTrim;
-	ApplyCaptureConfiguration();
+	if (bTrim != bTrimCapture)
+	{
+		bTrimCapture = bTrim;
+		ApplyCaptureConfiguration();
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetBaseFOV(float NewBaseFOV)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewBaseFOV, MinBaseFOV, MaxBaseFOV, BaseFOV);
+	if (Clamped != BaseFOV)
+	{
+		BaseFOV = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetZoom(float NewZoom)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewZoom, ZoomMin, FMath::Max(ZoomMin, ZoomMax), Zoom);
+	if (Clamped != Zoom)
+	{
+		Zoom = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetZoomLimits(float NewZoomMin, float NewZoomMax)
+{
+	const float Min = FIRParamRange::ClampFinite(NewZoomMin, MinZoom, MaxZoom, ZoomMin);
+	const float Max = FMath::Max(Min, FIRParamRange::ClampFinite(NewZoomMax, MinZoom, MaxZoom, ZoomMax));
+	const float ClampedZoom = FMath::Clamp(Zoom, Min, Max);
+	if (Min != ZoomMin || Max != ZoomMax || ClampedZoom != Zoom)
+	{
+		ZoomMin = Min;
+		ZoomMax = Max;
+		Zoom = ClampedZoom;
+		NotifySettingsChanged();
+	}
+}
+
+float UIRSensorComponent::GetEffectiveFOV() const
+{
+	return FInfraredSensorMath::ComputeFOV(FMath::Clamp(BaseFOV, MinBaseFOV, MaxBaseFOV), Zoom, ZoomMin, ZoomMax);
+}
+
+void UIRSensorComponent::SetNETD(float NewNETD)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewNETD, 0.0f, MaxNETD, NETD);
+	if (Clamped != NETD)
+	{
+		NETD = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetNoiseSeed(int32 NewSeed)
+{
+	const int32 Clamped = FMath::Clamp(NewSeed, 0, MaxNoiseSeed);
+	if (Clamped != NoiseSeed)
+	{
+		NoiseSeed = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetPalette(EIRPalette NewPalette)
+{
+	if (NewPalette != Palette)
+	{
+		Palette = NewPalette;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetGain(float NewGain)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewGain, 0.0f, MaxGain, Gain);
+	if (Clamped != Gain)
+	{
+		Gain = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetLevel(float NewLevel)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewLevel, MinLevel, MaxLevel, Level);
+	if (Clamped != Level)
+	{
+		Level = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetThermalSpan(float NewSpan)
+{
+	const float Clamped = FIRParamRange::ClampFinite(NewSpan, MinThermalSpan, MaxThermalSpan, ThermalSpan);
+	if (Clamped != ThermalSpan)
+	{
+		ThermalSpan = Clamped;
+		NotifySettingsChanged();
+	}
+}
+
+void UIRSensorComponent::SetProviderMode(EIRProviderMode NewMode)
+{
+	if (NewMode != ProviderMode)
+	{
+		ProviderMode = NewMode;
+		NotifySettingsChanged();
+	}
 }
 
 void UIRSensorComponent::AddFrameSink(TScriptInterface<IIRFrameSink> Sink)
@@ -207,11 +419,6 @@ FIntPoint UIRSensorComponent::GetClampedDetector() const
 	return FIntPoint(
 		FMath::Clamp(SensorResolution.X, MinDetectorSize, MaxDetectorSize),
 		FMath::Clamp(SensorResolution.Y, MinDetectorSize, MaxDetectorSize));
-}
-
-int32 UIRSensorComponent::GetClampedSupersampleFactor() const
-{
-	return FMath::Clamp(SupersampleFactor, MinSupersampleFactor, MaxSupersampleFactor);
 }
 
 float UIRSensorComponent::GetClampedFrameRateHz() const
@@ -250,7 +457,20 @@ void UIRSensorComponent::CreateCapture()
 void UIRSensorComponent::EnsureTargets()
 {
 	const FIntPoint Detector = GetClampedDetector();
-	const FIntPoint Render = FIRSampling::RenderResolution(Detector, GetClampedSupersampleFactor());
+	const int32 Requested = FMath::Clamp(SupersampleFactor, MinSupersampleFactor, MaxSupersampleFactor);
+	const int32 Effective = GetEffectiveSupersampleFactor();
+	const FIntPoint Render = FIRSampling::RenderResolution(Detector, Effective);
+
+	// The render-pixel cap protects video memory (docs/design.md section 2.2); say so once per change.
+	if (Effective < Requested && LoggedCappedFactor != Requested)
+	{
+		UE_LOG(LogInfraredSensor, Display, TEXT("%s: supersample factor %d at %dx%d exceeds the render-pixel cap (%.2f MP); rendering at %d."), *GetReadableName(), Requested, Detector.X, Detector.Y, GetDefault<UIRSensorSettings>()->MaxRenderMegapixels, Effective);
+		LoggedCappedFactor = Requested;
+	}
+	else if (Effective == Requested)
+	{
+		LoggedCappedFactor = 0;
+	}
 
 	// Stage 1 carries offsets in 16-bit float (docs/design.md section 3.1); the radiometric
 	// output holds absolute kelvin and needs 32-bit float. Stage 2 reads the signal with exact
@@ -368,7 +588,8 @@ AIRThermalEnvironment* UIRSensorComponent::ResolveEnvironment()
 
 void UIRSensorComponent::UpdateMaterialInstances(int64 FrameIndex)
 {
-	const float SafeThermalSpan = FMath::Max(ThermalSpan, 0.01f);
+	// Properties can also be written directly (details panel, Sequencer), so clamp again here.
+	const float SafeThermalSpan = FMath::Clamp(ThermalSpan, MinThermalSpan, MaxThermalSpan);
 	const FIntPoint Detector = GetClampedDetector();
 
 	if (SignalMID)
@@ -405,14 +626,14 @@ void UIRSensorComponent::UpdateMaterialInstances(int64 FrameIndex)
 		Stage->SetTextureParameterValue(TEXT("Signal"), SignalTarget);
 		Stage->SetScalarParameterValue(TEXT("DetectorX"), static_cast<float>(Detector.X));
 		Stage->SetScalarParameterValue(TEXT("DetectorY"), static_cast<float>(Detector.Y));
-		Stage->SetScalarParameterValue(TEXT("SupersampleFactor"), static_cast<float>(GetClampedSupersampleFactor()));
+		Stage->SetScalarParameterValue(TEXT("SupersampleFactor"), static_cast<float>(GetEffectiveSupersampleFactor()));
 		Stage->SetScalarParameterValue(TEXT("FrameIndex"), static_cast<float>(FrameBits));
 		Stage->SetScalarParameterValue(TEXT("NoiseSeed"), static_cast<float>(SeedBits));
-		Stage->SetScalarParameterValue(TEXT("NETD"), FMath::Clamp(NETD, 0.0f, 1.0f));
-		Stage->SetScalarParameterValue(TEXT("Gain"), Gain);
-		Stage->SetScalarParameterValue(TEXT("Level"), Level);
+		Stage->SetScalarParameterValue(TEXT("NETD"), FMath::Clamp(NETD, 0.0f, MaxNETD));
+		Stage->SetScalarParameterValue(TEXT("Gain"), FMath::Clamp(Gain, 0.0f, MaxGain));
+		Stage->SetScalarParameterValue(TEXT("Level"), FMath::Clamp(Level, MinLevel, MaxLevel));
 		Stage->SetScalarParameterValue(TEXT("ThermalSpan"), SafeThermalSpan);
-		Stage->SetScalarParameterValue(TEXT("PaletteIndex"), static_cast<float>(PaletteIndex));
+		Stage->SetScalarParameterValue(TEXT("PaletteIndex"), static_cast<float>(static_cast<uint8>(Palette)));
 	}
 }
 

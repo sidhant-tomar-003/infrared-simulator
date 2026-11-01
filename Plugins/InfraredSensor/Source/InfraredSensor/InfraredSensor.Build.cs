@@ -9,7 +9,8 @@ public class InfraredSensor : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
-			"UMG" // IRDisplayWidget.h derives from UUserWidget
+			"DeveloperSettings", // IRSensorSettings.h derives from UDeveloperSettings
+			"UMG"                // IRDisplayWidget.h derives from UUserWidget
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]

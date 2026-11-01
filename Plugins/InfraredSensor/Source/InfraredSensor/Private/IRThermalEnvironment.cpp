@@ -1,6 +1,7 @@
 #include "IRThermalEnvironment.h"
 #include "InfraredScenarioTypes.h"
 #include "InfraredSensorModule.h"
+#include "IRMath.h"
 
 #include "Components/SceneComponent.h"
 #include "Engine/DataTable.h"
@@ -76,6 +77,16 @@ void AIRThermalEnvironment::Tick(float DeltaSeconds)
 float AIRThermalEnvironment::GetAmbientTemp() const
 {
 	return FMath::Clamp(AmbientTemp, MinAmbientTempC, MaxAmbientTempC);
+}
+
+void AIRThermalEnvironment::SetAmbientTemp(float NewAmbientTempC)
+{
+	AmbientTemp = FIRParamRange::ClampFinite(NewAmbientTempC, MinAmbientTempC, MaxAmbientTempC, AmbientTemp);
+}
+
+void AIRThermalEnvironment::SetScenarioProfile(UDataTable* NewProfile)
+{
+	ScenarioProfile = NewProfile;
 }
 
 void AIRThermalEnvironment::UpdateWorldParameters()

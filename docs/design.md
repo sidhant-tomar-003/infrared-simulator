@@ -114,7 +114,8 @@ skipped. The render-pixel cap arrives in checkpoint 5.
   cap on effective render pixels (default 12 MP) keeps video memory within the 8 GB of the
   reference hardware. When a preset combination exceeds the cap, `k` drops to the largest
   value within it (for example `k = 3` for the H30T at Reference fidelity) and the reduction
-  is logged.
+  is logged once. Built (checkpoint 5): `UIRSensorSettings::MaxRenderMegapixels` and
+  `UIRSensorComponent::GetEffectiveSupersampleFactor`.
 - **Scene-texture extents.** A capture larger than the beauty view enlarges the shared
   scene textures. UE 5.5 has no per-capture opt-out (`bExcludeFromSceneTextureExtents`
   exists only in later engine versions), so in 5.5 the render-pixel cap is the control; the
@@ -601,20 +602,26 @@ frame.
 
 #### Sensor parameters
 
+All on `UIRSensorComponent`. Ranges are the setters' clamps (`IRSensorComponent.h`). The
+defaults equal the default sensor preset (`BosonPlus640_50`) at Preview fidelity; the
+`InfraredSensor.Presets.Csv` test checks them against the CSV.
+
 | Parameter | Unit / range | Default | Phase |
 | --- | --- | --- | --- |
-| `SensorPreset` | DataTable row | Boson+ 640, 50° | 3 |
-| `DetectorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1); default and clamped setter (3) |
-| `SupersampleFactor` (`k`) | 1 to 4 | 1 | Built (3) |
+| `SensorPreset` | preset table row | `BosonPlus640_50` | Built (3) |
+| `SensorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1; clamped setter 3) |
+| `SupersampleFactor` (`k`), or `Fidelity` | 1 to 4; Preview, Standard, Reference | 1 (Preview) | Built (3) |
 | `FrameRateHz` | 1 to 60 | 30 | Built (3) |
-| `BaseFOV` | horizontal degrees, 1 to 170 | from preset | Built (1) |
-| `Zoom`, `ZoomMin`, `ZoomMax` | ratio | 1, 1, 10 | Built (1) |
+| `bTrimCapture` | bool | on | Built (3) |
+| `BaseFOV` | horizontal degrees, 1 to 170 | 50 (from the preset) | Built (1) |
+| `Zoom`, `ZoomMin`, `ZoomMax` | ratio, 0.1 to 100; zoom within the limits | 1, 1, 10 | Built (1) |
 | `ProviderMode` | stencil, material, zero-touch | stencil | Built (2) |
-| `NETD` | K, 0 to 1 | 0.05 | Built (1, display units; K since 3) |
+| `NETD` | K, 0 to 1 | 0.03 (from the preset) | Built (1, display units; K since 3) |
 | `NoiseSeed` | 0 to 2^24 - 1 | 0 | Built (3) |
-| `Gain`, `Level` | ratio, offset | 1, 0 | Built (1) |
-| `ThermalSpan` | K, 0.01 or more (interim) | 60 | Built (2) |
-| `Palette` | white-hot, black-hot, ironbow | white-hot | Built (1, index), enum in 3 |
+| `Gain` | ratio, 0 to 100 | 1 | Built (1) |
+| `Level` | display offset, -1 to 1 | 0 | Built (1) |
+| `ThermalSpan` | K, 0.01 to 1000 (interim) | 60 | Built (2) |
+| `Palette` | white-hot, black-hot (ironbow in 8) | white-hot | Built (1 as an index; enum since 3) |
 | `GainControlMode` | manual, automatic | manual | 8 |
 | `RangeRef` (`R_ref`) | m | from preset | 7 |
 | `BlurRadiusTexels` | texels | 0.5 | 8 |
@@ -623,18 +630,23 @@ frame.
 
 ### 7.2 Runtime control API
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 5); Sequencer write-through is verified in Phase 5.
 
-As built, the actor re-reads its properties every tick, so values edited in the details
-panel during play take effect on the next frame. The properties are `protected` and have no
-setters, so widgets, controllers, and level scripts have no supported way to change them,
-and the editor-only `ClampMin` metadata does not validate runtime writes.
+Each parameter has one validated setter, a `BlueprintCallable` function that is also the
+property's `BlueprintSetter`, so Blueprint writes go through it. A setter clamps to the
+documented range, ignores non-finite input (`FIRParamRange::ClampFinite`), applies on the
+next sensor frame, and raises `OnSettingsChanged` when the value changes. Getters are
+`BlueprintPure`. Animatable properties are `Interp`, so Sequencer keys them. Sequencer
+calls a function named `Set` plus the property name when one exists, which these setters
+are; whether it does so for every type is checked in Phase 5. Writes that bypass the setters
+(the details panel, Sequencer without a setter) are clamped again when the sensor renders, so
+no path reaches the shaders out of range.
 
-From Phase 3, each parameter has one validated setter (a `BlueprintCallable` function, also
-named as the property's `BlueprintSetter`) that clamps to the documented range, applies on
-the next sensor frame, and raises an `OnSettingsChanged` event for user interfaces. Getters
-are `BlueprintPure`. Properties are `Interp`, so Sequencer keys them; routing Sequencer
-writes through the setters is verified in Phase 5.
+Grouped and derived calls: `ApplySensorPreset` (detector format, frame rate, NETD, and
+BaseFOV from one preset row; returns false and changes nothing when the row is missing),
+`SetFidelity` and `GetFidelity`, `SetZoomLimits`, `GetEffectiveFOV`, and
+`GetEffectiveSupersampleFactor` (after the render-pixel cap). The environment has
+`SetAmbientTemp` and `SetScenarioProfile`.
 
 ### 7.3 Input bindings
 
@@ -657,13 +669,15 @@ discovery Phase 4).
 Two `UDeveloperSettings` classes use the engine configuration hierarchy:
 
 - **`UIRSensorSettings`** (`config=Game`, `defaultconfig`): shared project settings, shown
-  under Project Settings and saved to `Config/DefaultGame.ini` in section
-  `[/Script/InfraredSensor.IRSensorSettings]`, which is committed. Output root (default
-  `Saved/IRRecordings`), encoder argument templates, default presets, warm-up frame count,
-  render-pixel cap, radiometric channel set.
+  under Project Settings, Plugins, IR Sensor, and saved to `Config/DefaultGame.ini` in
+  section `[/Script/InfraredSensor.IRSensorSettings]`, which is committed. Built
+  (checkpoint 5): render-pixel cap (`MaxRenderMegapixels`, 12) and the sensor preset table
+  (`SensorPresetTable`, `DT_SensorPresets`). Phase 5 adds the output root (default
+  `Saved/IRRecordings`), encoder argument templates, warm-up frame count, and radiometric
+  channel set. Default presets are not settings: they are the C++ property defaults (NFR-8).
 - **`UIRSensorLocalSettings`** (`config=EditorPerProjectUserSettings`): machine-local
   settings, shown under Editor Preferences and saved under `Saved/Config`, which is
-  git-ignored. Encoder executable path (default `ffmpeg` on `PATH`).
+  git-ignored. Encoder executable path (default `ffmpeg` on `PATH`). Phase 5.
 
 ### 8.2 Engine discovery for scripts
 
@@ -684,18 +698,21 @@ repository-level environment file is used.
 
 ## 9. Presets
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 5).
 
 ### 9.1 Sensor presets
 
 `Plugins/InfraredSensor/Data/Sensors/SensorPresets.csv`, imported into
 `DT_SensorPresets` (`FIRSensorPresetRow`). Columns: `Name`, `DetectorX`, `DetectorY`,
-`PixelPitchUm`, `FrameRateHz`, `NETD_K`, `HFOVDeg`, `Source`. Initial rows:
+`PixelPitchUm`, `FrameRateHz`, `NETD_K`, `HFOVDeg`, `Source`. NETD is the datasheet's upper
+bound. A preset is applied by `ApplySensorPreset` or by choosing it in the details panel; it
+fills in the parameters once, and they stay individually editable. Pixel pitch is carried
+for the optics model (Phase 8). Rows:
 
 | Name | Detector | Frame rate | NETD | HFOV | Source |
 | --- | --- | --- | --- | --- | --- |
 | Lepton35 | 160×120 | 8.7 Hz | 0.05 K | 57° | Teledyne FLIR Lepton 3/3.5 datasheet |
-| BosonPlus640_50 | 640×512 | 30 Hz | 0.05 K | 50° | Boson+ specifications (Professional grade, 9.2 mm lens) |
+| BosonPlus640_50 | 640×512 | 30 Hz | 0.03 K | 50° | Boson+ datasheet Rev 114 (Professional grade, ≤30 mK; Industrial ≤20 mK) and Boson+ lens table (9.2 mm, 50°) |
 | ZenmuseH30T | 1280×1024 | 30 Hz | 0.05 K | 36° | H30T specifications; HFOV derived from the 45.2° diagonal and 5:4 format |
 
 ### 9.2 Fidelity presets
@@ -992,3 +1009,12 @@ automation tests (NFR-8).
   so a level can show a sensor without Blueprint wiring; `SetSensor` overrides it.
   Nearest-filtered display snaps the UV to detector centres in the material, so one bilinear
   target serves both filters and the filter changes without recreating the target.
+- **2026-10-27** The Boson+ 640 preset uses NETD 0.03 K, the Professional-grade bound in the
+  Boson+ datasheet; the earlier 0.05 K was not supported by the datasheet. The component's
+  defaults follow the default preset (NETD 0.03 K, BaseFOV 50°), checked by a test.
+- **2026-10-27** A sensor preset fills in the parameters once; the parameters stay the
+  source of truth and stay editable. Fidelity is derived from the supersample factor rather
+  than stored, so the two cannot disagree.
+- **2026-10-27** Setters clamp and broadcast `OnSettingsChanged`; the render path clamps
+  again, because the details panel and Sequencer can write properties directly. The palette
+  index became the `EIRPalette` enum.

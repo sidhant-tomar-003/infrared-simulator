@@ -134,7 +134,9 @@ runtime (`design.md` section 2.2).
   the render target directly is fully transparent. In checkpoint 3 it was a plain Texture
   Sample of `RT_IRSensor`.
 
-## 5. Scenarios/DT_Scenario_Forest (DataTable)
+## 5. DataTables
+
+### 5.1 Scenarios/DT_Scenario_Forest
 
 - Row struct: `FIRScenarioClassRow` (`Stencil : int32`, `ClassName : FName`,
   `DeltaTFromAmbient : float`, `Emissivity : float`). The editor row-struct picker lists it
@@ -147,6 +149,19 @@ runtime (`design.md` section 2.2).
 - Name: `ScenarioForest` in Phase 2; renamed `DT_Scenario_Forest` in Phase 3 checkpoint 4 to
   follow the `DT_` prefix convention. `AIRThermalEnvironment` uses it by default.
 
+### 5.2 Sensors/DT_SensorPresets
+
+- Row struct: `FIRSensorPresetRow` (`DetectorX : int32`, `DetectorY : int32`,
+  `PixelPitchUm : float`, `FrameRateHz : float`, `NETD_K : float`, `HFOVDeg : float`,
+  `Source : FString`); listed in the editor as `IRSensorPresetRow`.
+- Source of truth: the committed CSV `Plugins/InfraredSensor/Data/Sensors/SensorPresets.csv`.
+  The `.uasset` is a generated import (Import, choose the CSV, DataTable, row type
+  `IRSensorPresetRow`). Re-import after editing the CSV.
+- Rows: `Lepton35`, `BosonPlus640_50`, `ZenmuseH30T` (`design.md` section 9.1, with sources).
+- Referenced by `UIRSensorSettings::SensorPresetTable` (default
+  `/InfraredSensor/Sensors/DT_SensorPresets`), loaded on first use, so a missing table only
+  disables presets (with a warning) and never fails at startup.
+
 ## 6. Sensor, environment, and project configuration
 
 Placed actors and their C++ defaults (no asset stores these; the C++ is the source of
@@ -157,7 +172,11 @@ truth):
   sensor properties are on the component. To put a sensor on a rig, add an "IR Sensor"
   component to it instead.
 - `UIRSensorComponent` default references: Signal Material = `M_IRSignal`, Sensor Stage
-  Material = `M_IRSensorStage`. Both are read at BeginPlay.
+  Material = `M_IRSensorStage`. Both are read at BeginPlay. Default parameters: the
+  `BosonPlus640_50` preset at Preview fidelity (`design.md` section 7.1).
+- `UIRSensorSettings` (Project Settings, Plugins, IR Sensor; `Config/DefaultGame.ini`):
+  render-pixel cap 12 MP, preset table `DT_SensorPresets`. Nothing is written to the ini
+  until a value is changed from its C++ default.
 - `AIRThermalEnvironment` ("IR Thermal Environment"): one per level. Default references:
   Scenario Profile = `DT_Scenario_Forest`, World Parameters = `MPC_IRWorld`. Ambient Temp
   default 15 °C.
@@ -211,9 +230,9 @@ Phase 3 (`design.md` sections 2, 3, 4, 7, 9, 10):
   `RT_IRSensor` removed (section 3); `WBP_IRDisplay` reparented to `UIRDisplayWidget` and
   `M_IRDisplayUI` made filterable (section 4); `ScenarioForest` renamed
   `DT_Scenario_Forest` (section 5).
-- Checkpoint 5: `Sensors/DT_SensorPresets` (from `Data/Sensors/SensorPresets.csv`),
-  `Input/IMC_IRSensorDefault` and its input actions (default keys recorded here when
-  authored).
+- Done in checkpoint 5A: `Sensors/DT_SensorPresets` (section 5.2).
+- Checkpoint 5B: `Input/IMC_IRSensorDefault` and its input actions (default keys recorded
+  here when authored).
 
 Phase 6: `MF_IRAuthoredThermal` (material-authored provider, `design.md` section 3.3).
 

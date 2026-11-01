@@ -1,0 +1,4 @@
+Name,DetectorX,DetectorY,PixelPitchUm,FrameRateHz,NETD_K,HFOVDeg,Source
+Lepton35,160,120,12,8.7,0.05,57,"Teledyne FLIR Lepton 3/3.5 datasheet: 160x120, 12 um, 8.7 Hz, NETD <50 mK, HFOV 57 deg"
+BosonPlus640_50,640,512,12,30,0.03,50,"Teledyne FLIR Boson+ datasheet Rev 114 (Professional grade NETD <=30 mK) and Boson+ lens table (9.2 mm, HFOV 50 deg)"
+ZenmuseH30T,1280,1024,12,30,0.05,36,"DJI Zenmuse H30T specifications: 1280x1024, 12 um, 30 fps, NETD <=50 mK; HFOV from DFOV 45.2 deg at 5:4"

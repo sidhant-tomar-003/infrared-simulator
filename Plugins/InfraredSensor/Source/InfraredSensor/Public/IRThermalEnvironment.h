@@ -37,6 +37,20 @@ public:
 	UFUNCTION(BlueprintPure, Category = "IR Environment")
 	float GetAmbientTemp() const;
 
+	/** Sets the ambient temperature, clamped to [MinAmbientTempC, MaxAmbientTempC]; non-finite input is ignored. */
+	UFUNCTION(BlueprintCallable, Category = "IR Environment")
+	void SetAmbientTemp(float NewAmbientTempC);
+
+	/** Binds a scenario profile (null for none); the class lookup rebuilds on the next tick. */
+	UFUNCTION(BlueprintCallable, Category = "IR Environment")
+	void SetScenarioProfile(UDataTable* NewProfile);
+
+	UFUNCTION(BlueprintPure, Category = "IR Environment")
+	UDataTable* GetScenarioProfile() const
+	{
+		return ScenarioProfile;
+	}
+
 	/** Per-class lookup texture built from the scenario profile; null when no profile is bound. */
 	UTexture2D* GetClassLUT() const
 	{
@@ -54,15 +68,15 @@ protected:
 	 * Ambient temperature baseline in degrees Celsius. Class temperatures are offsets from it,
 	 * and the radiometric output adds it back (docs/design.md section 3.1).
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Environment", meta = (ClampMin = "-50.0", ClampMax = "60.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, BlueprintSetter = SetAmbientTemp, Interp, Category = "IR Environment", meta = (ClampMin = "-50.0", ClampMax = "60.0"))
 	float AmbientTemp = 15.0f;
 
 	/** Scenario profile: a DataTable of FIRScenarioClassRow feeding the stencil-class lookup. Default: forest. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Environment")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, BlueprintSetter = SetScenarioProfile, Category = "IR Environment")
 	TObjectPtr<UDataTable> ScenarioProfile;
 
 	/** World Material Parameter Collection (MPC_IRWorld). Stage 2 reads AmbientTemp from it. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Environment")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "IR Environment")
 	TObjectPtr<UMaterialParameterCollection> WorldParameters;
 
 private:

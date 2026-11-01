@@ -134,6 +134,15 @@ move to the component).
 - Enhanced Input: `Input/IMC_IRSensorDefault`, its input actions, and a binding helper for
   the active sensor.
 
+Built in two parts, each with its own build check:
+
+- **5A:** setters, getters, `OnSettingsChanged`, `Interp`, the `EIRPalette` enum, sensor and
+  fidelity presets, the render-pixel cap, and `UIRSensorSettings`. Unit tests
+  `InfraredSensor.Params.Setters`, `InfraredSensor.Presets.Fidelity`, and
+  `InfraredSensor.Presets.Csv` (the CSV parses, every row is in range and cites a source,
+  and the component defaults equal the default preset).
+- **5B:** Enhanced Input assets and the binding helper.
+
 Verify: every listed parameter changes at runtime through the bindings and through a
 Blueprint call; out-of-range values clamp; switching presets changes detector format,
 frame rate, NETD, and FOV; the cap lowers `k` for the H30T at Reference fidelity.
@@ -180,6 +189,6 @@ restrict redistribution.
 | 1. Pure helpers and unit tests | Done |
 | 2. Capture configuration and baseline benchmark | Done |
 | 3. Two-stage pipeline and simulation clock | Done |
-| 4. Sensor component, environment, and multiple sensors | Implemented; awaiting build and in-editor verification |
-| 5. Runtime control, presets, and input | Planned |
+| 4. Sensor component, environment, and multiple sensors | Done |
+| 5. Runtime control, presets, and input | 5A implemented, awaiting build and verification; 5B planned |
 | 6. Preset benchmark and Phase 3 sign-off | Planned |

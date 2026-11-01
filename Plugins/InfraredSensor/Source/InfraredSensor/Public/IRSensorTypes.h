@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/DataTable.h" // FTableRowBase
 #include "IRSensorTypes.generated.h"
 
 class UIRSensorComponent;
@@ -14,6 +15,102 @@ enum class EIRDisplayFilter : uint8
 	Nearest UMETA(DisplayName = "Nearest"),
 	/** Bilinear interpolation between detectors. */
 	Bilinear UMETA(DisplayName = "Bilinear")
+};
+
+/** Display palette (docs/design.md section 4.7). Ironbow arrives in Phase 8. */
+UENUM(BlueprintType)
+enum class EIRPalette : uint8
+{
+	WhiteHot = 0 UMETA(DisplayName = "White-hot"),
+	BlackHot = 1 UMETA(DisplayName = "Black-hot")
+};
+
+/**
+ * Fidelity preset (docs/design.md section 9.2): a named supersample factor, chosen
+ * independently of the sensor preset. Custom is reported for factors no preset uses.
+ */
+UENUM(BlueprintType)
+enum class EIRFidelity : uint8
+{
+	Preview UMETA(DisplayName = "Preview (k = 1)"),
+	Standard UMETA(DisplayName = "Standard (k = 2)"),
+	Reference UMETA(DisplayName = "Reference (k = 4)"),
+	Custom UMETA(DisplayName = "Custom")
+};
+
+/** Pure mapping between fidelity presets and supersample factors, unit-tested. */
+struct FIRFidelity
+{
+	/** Supersample factor of a preset; Custom has none and returns 0. */
+	static int32 SupersampleFactor(EIRFidelity Fidelity)
+	{
+		switch (Fidelity)
+		{
+			case EIRFidelity::Preview:
+				return 1;
+			case EIRFidelity::Standard:
+				return 2;
+			case EIRFidelity::Reference:
+				return 4;
+			default:
+				return 0;
+		}
+	}
+
+	/** Preset whose factor is K, or Custom. */
+	static EIRFidelity FromSupersampleFactor(int32 K)
+	{
+		switch (K)
+		{
+			case 1:
+				return EIRFidelity::Preview;
+			case 2:
+				return EIRFidelity::Standard;
+			case 4:
+				return EIRFidelity::Reference;
+			default:
+				return EIRFidelity::Custom;
+		}
+	}
+};
+
+/**
+ * One sensor preset (docs/design.md section 9.1), from a camera datasheet. Authored in the
+ * committed CSV Data/Sensors/SensorPresets.csv and imported into Sensors/DT_SensorPresets;
+ * the CSV is the source of truth. Column names match the property names.
+ */
+USTRUCT(BlueprintType)
+struct INFRAREDSENSOR_API FIRSensorPresetRow : public FTableRowBase
+{
+	GENERATED_BODY()
+
+	/** Detector columns. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	int32 DetectorX = 640;
+
+	/** Detector rows. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	int32 DetectorY = 512;
+
+	/** Pixel pitch in micrometres. Carried for the optics model (Phase 8); not used yet. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	float PixelPitchUm = 12.0f;
+
+	/** Output frame rate in Hz. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	float FrameRateHz = 30.0f;
+
+	/** Noise-equivalent temperature difference in kelvin (the datasheet's upper bound). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	float NETD_K = 0.03f;
+
+	/** Horizontal field of view in degrees. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	float HFOVDeg = 50.0f;
+
+	/** Datasheet the values come from, for review. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor Preset")
+	FString Source;
 };
 
 /**
