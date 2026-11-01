@@ -141,7 +141,8 @@ Built in two parts, each with its own build check:
   `InfraredSensor.Params.Setters`, `InfraredSensor.Presets.Fidelity`, and
   `InfraredSensor.Presets.Csv` (the CSV parses, every row is in range and cites a source,
   and the component defaults equal the default preset).
-- **5B:** Enhanced Input assets and the binding helper.
+- **5B:** Enhanced Input assets (`asset-reference.md` section 4.2) and the binding helper
+  `UIRSensorInputComponent`; unit test `InfraredSensor.Input.Steps`.
 
 Verify: every listed parameter changes at runtime through the bindings and through a
 Blueprint call; out-of-range values clamp; switching presets changes detector format,
@@ -190,5 +191,5 @@ restrict redistribution.
 | 2. Capture configuration and baseline benchmark | Done |
 | 3. Two-stage pipeline and simulation clock | Done |
 | 4. Sensor component, environment, and multiple sensors | Done |
-| 5. Runtime control, presets, and input | 5A implemented, awaiting build and verification; 5B planned |
+| 5. Runtime control, presets, and input | 5A done; 5B implemented, awaiting build and verification |
 | 6. Preset benchmark and Phase 3 sign-off | Planned |

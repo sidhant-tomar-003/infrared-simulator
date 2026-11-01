@@ -193,6 +193,39 @@ struct FIRDisplay
 	}
 };
 
+/** Step arithmetic for the live controls (docs/design.md section 7.3), unit-tested. */
+struct FIRStep
+{
+	/**
+	 * One multiplicative step: Current times Factor for Direction > 0, divided for Direction < 0,
+	 * unchanged for 0. Current is raised to Floor first, so a value at zero can step up again.
+	 */
+	static float Multiplicative(float Current, float Direction, float Factor, float Floor)
+	{
+		const float Base = FMath::Max(Current, Floor);
+		if (Direction > 0.0f)
+		{
+			return Base * Factor;
+		}
+		if (Direction < 0.0f)
+		{
+			return Base / Factor;
+		}
+		return Current;
+	}
+
+	/** Index one step forward or back in [0, Count), wrapping around. Count below 1 returns 0. */
+	static int32 Cycle(int32 Index, int32 Count, int32 Direction)
+	{
+		if (Count < 1)
+		{
+			return 0;
+		}
+		const int32 Step = Direction < 0 ? -1 : 1;
+		return ((Index + Step) % Count + Count) % Count;
+	}
+};
+
 /** Runtime parameter validation (docs/design.md section 7.2). */
 struct FIRParamRange
 {

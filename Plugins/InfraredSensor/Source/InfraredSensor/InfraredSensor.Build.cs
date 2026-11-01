@@ -17,6 +17,7 @@ public class InfraredSensor : ModuleRules
 		{
 			"CoreUObject",
 			"Engine",
+			"EnhancedInput",
 			"RenderCore",
 			"RHI",
 			"Projects",

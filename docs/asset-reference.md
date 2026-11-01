@@ -100,7 +100,9 @@ resized at runtime to the detector resolution. In checkpoint 3 it became the dis
 only; in checkpoint 4 it was removed, because each sensor now creates all of its targets at
 runtime (`design.md` section 2.2).
 
-## 4. WBP_IRDisplay (Widget) and M_IRDisplayUI (Material)
+## 4. Display and input assets
+
+### 4.1 WBP_IRDisplay (Widget) and M_IRDisplayUI (Material)
 
 `WBP_IRDisplay`:
 
@@ -133,6 +135,46 @@ runtime (`design.md` section 2.2).
 - It exists because stage 2 leaves the display target's alpha at 0, so an Image bound to
   the render target directly is fully transparent. In checkpoint 3 it was a plain Texture
   Sample of `RT_IRSensor`.
+
+### 4.2 Input/ (Enhanced Input)
+
+Default live controls (`design.md` section 7.3), used by `UIRSensorInputComponent`, which
+references them by these paths (`/InfraredSensor/Input/<name>`) and loads them at BeginPlay.
+
+Input actions:
+
+| Asset | Value Type | Control |
+| --- | --- | --- |
+| `IA_IRZoom` | Axis1D (float) | zoom in (positive) and out (negative) |
+| `IA_IRGain` | Axis1D (float) | gain up and down |
+| `IA_IRLevel` | Axis1D (float) | level up and down |
+| `IA_IRPaletteCycle` | Digital (bool) | next palette |
+| `IA_IRProviderCycle` | Digital (bool) | next temperature provider |
+| `IA_IRNextSensor` | Digital (bool) | next sensor becomes active |
+
+`IMC_IRSensorDefault` (Input Mapping Context), mappings:
+
+| Action | Key | Modifiers | Triggers |
+| --- | --- | --- | --- |
+| `IA_IRZoom` | Mouse Wheel Axis | none | none |
+| `IA_IRZoom` | `=` (Equals) | none | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRZoom` | `-` (Hyphen) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRGain` | `]` (Right Bracket) | none | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRGain` | `[` (Left Bracket) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRLevel` | `.` (Period) | none | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRLevel` | `,` (Comma) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRPaletteCycle` | P | none | Pressed |
+| `IA_IRProviderCycle` | O | none | Pressed |
+| `IA_IRNextSensor` | N | none | Pressed |
+
+Each trigger is one step (zoom and gain ×1.1 or ÷1.1, level ±0.02); Pulse repeats the step
+every 0.1 s while a key is held. The keys avoid WASD, the mouse look axes, and the engine's
+debug keys in UE 5.5: `;` (debug camera) and F1 to F5, F9, F11, Page Up, Page Down
+(`Engine/Config/BaseInput.ini`, `DebugExecBindings`); `'` (Gameplay Debugger activation) and,
+while that debugger is open, Tab and the numeric keypad (`BaseEngine.ini`); and Ctrl+Tab and
+Ctrl+Shift with `.`, `,`, or `/`. A project whose pawn uses any of the chosen keys remaps them
+in this asset. (First authored with `'`, `;`, and Tab; changed after the first build because
+of those engine bindings.)
 
 ## 5. DataTables
 
@@ -231,8 +273,7 @@ Phase 3 (`design.md` sections 2, 3, 4, 7, 9, 10):
   `M_IRDisplayUI` made filterable (section 4); `ScenarioForest` renamed
   `DT_Scenario_Forest` (section 5).
 - Done in checkpoint 5A: `Sensors/DT_SensorPresets` (section 5.2).
-- Checkpoint 5B: `Input/IMC_IRSensorDefault` and its input actions (default keys recorded
-  here when authored).
+- Done in checkpoint 5B: `Input/IMC_IRSensorDefault` and six input actions (section 4.2).
 
 Phase 6: `MF_IRAuthoredThermal` (material-authored provider, `design.md` section 3.3).
 
@@ -258,7 +299,8 @@ in the engine-backed `pre-push` gate (`ci-plan.md` section 2):
   `SensorImage`.
 - `M_IRDisplayUI`: loads; Material Domain is User Interface; exposes `Display` and
   `NearestFilter`; compiles without error.
-- Input assets: load; the mapping context maps every documented action.
+- Input assets: the six actions load with the value types of section 4.2;
+  `IMC_IRSensorDefault` maps every one of them.
 
 The functional tests (`design.md` section 14) use committed plugin maps, separate from the
 untracked demo map.

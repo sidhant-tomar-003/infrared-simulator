@@ -58,13 +58,14 @@ palette applied. The two-stage split removes these limits.
 | `AInfraredSensor` | Actor | Placement wrapper: root `UIRSensorComponent` and an editor-only arrow along the view direction. | Built (Phase 1; a wrapper since Phase 3 checkpoint 4) |
 | `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Built (Phase 3, checkpoint 4); Sequencer keys in checkpoint 5 |
 | `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Built (Phase 3, checkpoint 3; realtime mode) |
+| `UIRSensorInputComponent` | Actor component | Default live controls: Enhanced Input actions to the active sensor's API (section 7.3). | Built (Phase 3, checkpoint 5B) |
 | `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Planned (Phase 5) |
 | `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
 | `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
 | `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4); disk sink Phase 5 |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
-| `FIRSensorPresetRow` | Struct | Sensor preset rows. | Planned (Phase 3) |
-| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Planned (shared Phase 3, recording and local settings Phase 5) |
+| `FIRSensorPresetRow`, `EIRPalette`, `EIRFidelity` (`IRSensorTypes.h`) | Struct, enums | Sensor preset rows; palette; fidelity presets. | Built (Phase 3, checkpoint 5A) |
+| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A); recording and local settings Phase 5 |
 | `FInfraredSensorMath` | Struct | FOV, grade, and palette math, unit-tested. | Built (Phase 1) |
 | `FIRNoise`, `FIRTiming`, `FIRSampling`, `FIRGeometry`, `FIRDisplay`, `FIRParamRange` (`IRMath.h`) | Structs | Noise hash and Gaussian, frame index, detector integration blocks and render-pixel cap, slant range, interim display mapping, parameter clamping. Mirrored by `IRCommon.ush`, `IRSignal.ush`, and `IRSensor.ush`, unit-tested. | Built (Phase 3, checkpoints 1 and 3) |
 
@@ -650,14 +651,21 @@ BaseFOV from one preset row; returns false and changes nothing when the row is m
 
 ### 7.3 Input bindings
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 5B) for zoom, gain, level, palette, provider, and active
+sensor; gain-control toggle in Phase 8, recording start and stop in Phase 5.
 
-The plugin ships an Enhanced Input mapping context (`IMC_IRSensorDefault`) and input actions
-for zoom, palette cycle, gain, level, gain-control toggle, provider cycle, active-sensor
-cycle, and recording start and stop. A small binding helper connects them to the active
-sensor's API. They are thin assets validated by load-and-assert tests, and their default
-keys are recorded in `asset-reference.md`. Projects can use their own bindings and call the
-API directly.
+The plugin ships an Enhanced Input mapping context (`IMC_IRSensorDefault`) and input actions;
+their default keys are in `asset-reference.md` section 4.2. `UIRSensorInputComponent` ("IR
+Sensor Input") connects them to the active sensor's API: add it to any actor in the level.
+At BeginPlay it adds the mapping context to the first local player and pushes an input
+component of its own onto that player's controller, so it works on a placed actor, a pawn,
+or the controller alike. Zoom and gain step multiplicatively and level additively, through
+the validated setters (`FIRStep`, unit-tested); palette and provider cycle through their
+enums; the next-sensor action makes the next sensor in the world (ordered by name) active
+and raises `OnActiveSensorChanged`, which a display widget can follow with `SetSensor`. The
+assets are referenced softly and loaded at BeginPlay, so a missing asset disables only its
+control, with a warning. Projects can remap keys in the asset, supply their own assets, or
+call the API directly.
 
 ## 8. Configuration
 
@@ -836,32 +844,35 @@ Built (Phases 1 and 2, and Phase 3 so far):
 ```
 Plugins/InfraredSensor/
   InfraredSensor.uplugin
-  Data/Scenarios/ScenarioForest.csv
+  Data/Scenarios/ScenarioForest.csv, Data/Sensors/SensorPresets.csv
   Shaders/IRCommon.ush, IRSignal.ush, IRSensor.ush, IRDisplay.ush
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
               InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h,
               IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
-              IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h
+              IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h, IRSensorSettings.h,
+              IRSensorInputComponent.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
               IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
-              IRDisplayWidget.cpp, Tests/InfraredSensorMathTests.cpp,
-              Tests/InfraredScenarioTests.cpp, Tests/IRMathTests.cpp
+              IRDisplayWidget.cpp, IRSensorSettings.cpp, IRSensorInputComponent.cpp,
+              Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
+              Tests/IRMathTests.cpp, Tests/IRSensorControlTests.cpp
   Content/
     MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
-    Scenarios/DT_Scenario_Forest, Maps/IRBenchmark
+    Scenarios/DT_Scenario_Forest, Sensors/DT_SensorPresets, Input/IMC_IRSensorDefault,
+    Input/IA_IR*, Maps/IRBenchmark
 ```
 
 Planned:
 
 - `Data/Sensors/SensorPresets.csv` (Phase 3).
-- Source: sensor preset rows in `IRSensorTypes`, `IRSensorSettings` (Phase 3, checkpoint 5);
-  `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorLocalSettings` (Phase 5).
-- Content: `Sensors/DT_SensorPresets`, `Input/IMC_IRSensorDefault` and input actions
-  (Phase 3, checkpoint 5); `MF_IRAuthoredThermal` (Phase 6).
+- Source: `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorLocalSettings`
+  (Phase 5).
+- Content: `MF_IRAuthoredThermal` (Phase 6).
 - Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
-  4); `EnhancedInput`, `DeveloperSettings` (Phase 3); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
+  4); `DeveloperSettings` (built, 5A); `EnhancedInput` (built, 5B; the plugin descriptor
+  declares the Enhanced Input plugin); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
   (Phase 5). Editor-only integration, if any, goes in a separate `InfraredSensorEditor`
   module.
 
@@ -1018,3 +1029,12 @@ automation tests (NFR-8).
 - **2026-10-27** Setters clamp and broadcast `OnSettingsChanged`; the render path clamps
   again, because the details panel and Sequencer can write properties directly. The palette
   index became the `EIRPalette` enum.
+- **2026-11-01** The input helper pushes its own Enhanced Input component onto the first
+  local player's controller rather than using its owner's, so it works on any actor; a
+  pawn's own input component exists only while it is possessed. Input assets are soft
+  references loaded at BeginPlay, so their absence never fails at startup.
+- **2026-11-01** Default keys avoid WASD, the mouse look axes, and the engine's debug keys
+  (debug camera on `;`, Gameplay Debugger on `'` and, while it is open, Tab and the numeric
+  keypad); level moved to `.` and `,` and next sensor to N after the first build. Held keys
+  repeat through a Pulse trigger, so one handler serves wheel notches and key presses alike
+  (one step per trigger).

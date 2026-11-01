@@ -245,4 +245,20 @@ bool FIRDisplayNearestTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRStepTest, "InfraredSensor.Input.Steps", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIRStepTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("step up multiplies"), FIRStep::Multiplicative(2.0f, 1.0f, 1.1f, 0.1f), 2.2f, 1e-5f);
+	TestEqual(TEXT("step down divides"), FIRStep::Multiplicative(2.2f, -1.0f, 1.1f, 0.1f), 2.0f, 1e-5f);
+	TestEqual(TEXT("no direction leaves the value"), FIRStep::Multiplicative(2.0f, 0.0f, 1.1f, 0.1f), 2.0f);
+	TestEqual(TEXT("a value at zero steps up from the floor"), FIRStep::Multiplicative(0.0f, 1.0f, 2.0f, 0.01f), 0.02f, 1e-6f);
+	TestEqual(TEXT("cycle forward"), FIRStep::Cycle(0, 3, 1), 1);
+	TestEqual(TEXT("cycle wraps forward"), FIRStep::Cycle(2, 3, 1), 0);
+	TestEqual(TEXT("cycle wraps backward"), FIRStep::Cycle(0, 3, -1), 2);
+	TestEqual(TEXT("from no selection (-1) the first is next"), FIRStep::Cycle(-1, 3, 1), 0);
+	TestEqual(TEXT("an empty set returns 0"), FIRStep::Cycle(1, 0, 1), 0);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
