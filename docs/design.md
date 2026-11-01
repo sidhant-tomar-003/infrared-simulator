@@ -19,7 +19,7 @@ World             AIRThermalEnvironment: ambient, scenario profile, time of day,
                        |
 Stage 1 (signal)  per sensor: SceneCapture2D (trimmed, fixed exposure) rendering at
                   detector resolution x k; M_IRSignal replaces the tonemapper
-                  -> RT_Signal: delta-T, class ID, range, emissivity                  (section 3)
+                  -> RT_Signal: delta-T, class ID, range                             (section 3)
                        |
 Stage 2 (sensor)  per sensor, at detector resolution: detector integration, optics,
                   response, noise, gain control, palette (DrawMaterialToRenderTarget)
@@ -32,10 +32,12 @@ Each sensor owns its stage 1 and stage 2 resources; the world layer is shared by
 sensors (FR-4). Stage 1 depends on the scene. Stage 2 depends only on the stage 1 output,
 the sensor parameters, and the clock, so sensor effects are testable without a scene.
 
-Status: Planned (Phase 3). As built (Phases 1 and 2), one post-process material
-(`M_IRPostProcess`, math in `IRPostProcess.ush`) computes the signal, noise, grading, and
-palette in a single pass on the capture of `AInfraredSensor`, with all runtime parameters
-in `MPC_IRSensor`. The single pass cannot supersample (noise would land on the render grid,
+Status: Built (Phase 3): stages 1 and 2 and the clock in checkpoint 3; the sensor
+component, world environment, and display sink in checkpoint 4. Recording drivers and the
+disk sink follow in Phase 5. Phases 1 and 2 ran one post-process material (`M_IRPostProcess`, math in
+`IRPostProcess.ush`, both retired in checkpoint 3) that computed the signal, noise,
+grading, and palette in a single pass, with all runtime parameters in `MPC_IRSensor`. The
+single pass cannot supersample (noise would land on the render grid,
 not the detector grid), cannot host detector-resolution passes such as blur and gain
 control reductions, and cannot export radiometric data because its output already has the
 palette applied. The two-stage split removes these limits.
@@ -52,17 +54,20 @@ palette applied. The two-stage split removes these limits.
 
 | Component | Kind | Responsibility | Status |
 | --- | --- | --- | --- |
-| `UIRSensorComponent` | Scene component | Owns the capture, stage 1 and stage 2 materials and targets, sensor parameters and setters. Attaches to any rig. | Planned (Phase 3) |
-| `AInfraredSensor` | Actor | Placement wrapper around `UIRSensorComponent`. | Built (Phase 1, currently holds all sensor logic); reduced to a wrapper in Phase 3 |
-| `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Planned (Phase 3) |
-| `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Planned (Phase 3) |
+| `UIRSensorComponent` | Scene component | Creates and owns its scene capture, the stage 1 and stage 2 material instances and targets, and the sensor parameters; calls its frame sinks after each frame. Attaches to any rig and looks along +X. | Built (Phase 3, checkpoint 4); validated setters in checkpoint 5 |
+| `AInfraredSensor` | Actor | Placement wrapper: root `UIRSensorComponent` and an editor-only arrow along the view direction. | Built (Phase 1; a wrapper since Phase 3 checkpoint 4) |
+| `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Built (Phase 3, checkpoint 4); Sequencer keys in checkpoint 5 |
+| `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Built (Phase 3, checkpoint 3; realtime mode) |
+| `UIRSensorInputComponent` | Actor component | Default live controls: Enhanced Input actions to the active sensor's API (section 7.3). | Built (Phase 3, checkpoint 5B) |
 | `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Planned (Phase 5) |
 | `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
-| `IIRFrameSink`, `UIRDisplaySink`, `UIRDiskSink` | Interface and implementations | Consume sensor frames. | Planned (display Phase 3, disk Phase 5) |
+| `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
+| `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4); disk sink Phase 5 |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
-| `FIRSensorPresetRow` | Struct | Sensor preset rows. | Planned (Phase 3) |
-| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Planned (shared Phase 3, recording and local settings Phase 5) |
-| `FInfraredSensorMath` and pure helpers | Structs | Stateless math mirrored by the shaders, unit-tested. | Built (Phase 1), extended from Phase 3 |
+| `FIRSensorPresetRow`, `EIRPalette`, `EIRFidelity` (`IRSensorTypes.h`) | Struct, enums | Sensor preset rows; palette; fidelity presets. | Built (Phase 3, checkpoint 5A) |
+| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A); recording and local settings Phase 5 |
+| `FInfraredSensorMath` | Struct | FOV, grade, and palette math, unit-tested. | Built (Phase 1) |
+| `FIRNoise`, `FIRTiming`, `FIRSampling`, `FIRGeometry`, `FIRDisplay`, `FIRParamRange` (`IRMath.h`) | Structs | Noise hash and Gaussian, frame index, detector integration blocks and render-pixel cap, slant range, interim display mapping, parameter clamping. Mirrored by `IRCommon.ush`, `IRSignal.ush`, and `IRSensor.ush`, unit-tested. | Built (Phase 3, checkpoints 1 and 3) |
 
 New types use the `IR` prefix. `AInfraredSensor` and `FInfraredSensorMath` keep their names
 so placed actors and existing references stay valid.
@@ -79,9 +84,11 @@ provider (section 3).
 
 ### 2.2 Capture configuration
 
-Status: Planned (Phase 3). As built, the capture uses default show flags, the scene's
-automatic exposure, the default blendable location, and `SCS_FinalColorLDR` into a shared
-render-target asset.
+Status: Built (Phase 3, checkpoints 2 to 4). The sensor component creates its scene capture
+at BeginPlay and configures it in C++ (`IRSensorComponent.cpp`). `bTrimCapture` (default
+on) switches back to the engine's default capture for cost comparison; the flag list is
+`TrimmedShowFlagNames`, and a name missing from the running engine version is logged and
+skipped. The render-pixel cap arrives in checkpoint 5.
 
 - **Trimmed show flags.** The signal needs scene depth, the base pass (GBuffer for normals
   and the zero-touch provider), custom depth and stencil, and emissive (material-authored
@@ -100,19 +107,33 @@ render-target asset.
 - **Blendable location.** `M_IRSignal` uses "Replacing the Tonemapper"
   (`BL_ReplacingTonemapper`). It receives the linear HDR scene colour, and its output is not
   re-curved by an engine tonemapper. The capture source is `SCS_FinalColorHDR` into a float
-  target, so no LDR encoding is applied.
+  target, so no LDR encoding is applied. Built (checkpoint 3). In UE 5.5 the tonemap pass
+  runs for `SCS_FinalColorHDR` (in its HDR output mode), and a "Replacing the Tonemapper"
+  material takes that pass's place (`PostProcessing.cpp`), so the material runs at this
+  location with this source.
 - **Render resolution.** Detector resolution times the supersample factor `k`. A settings
   cap on effective render pixels (default 12 MP) keeps video memory within the 8 GB of the
   reference hardware. When a preset combination exceeds the cap, `k` drops to the largest
   value within it (for example `k = 3` for the H30T at Reference fidelity) and the reduction
-  is logged.
-- **Scene-texture extents.** Captures set `bExcludeFromSceneTextureExtents`, so a capture
-  larger than the beauty view does not enlarge the shared scene textures.
+  is logged once. Built (checkpoint 5): `UIRSensorSettings::MaxRenderMegapixels` and
+  `UIRSensorComponent::GetEffectiveSupersampleFactor`.
+- **Scene-texture extents.** A capture larger than the beauty view enlarges the shared
+  scene textures. UE 5.5 has no per-capture opt-out (`bExcludeFromSceneTextureExtents`
+  exists only in later engine versions), so in 5.5 the render-pixel cap is the control; the
+  opt-out is adopted when the minimum engine version rises (`backlog.md`).
 - **Per-sensor targets.** Each sensor creates its render targets at runtime. The shared
   `RT_IRSensor` asset is retired, because resizing an asset during play modifies the asset
-  in the editor and lets sensors overwrite each other.
+  in the editor and lets sensors overwrite each other. Built (checkpoint 4): signal,
+  radiometric, and display targets are all created per sensor; the display target is
+  bilinear-filtered for the display widget, the others nearest.
 - **Cadence.** `bCaptureEveryFrame` is off. The sensor calls `CaptureScene()` only when its
-  frame index advances (section 5.1).
+  frame index advances (section 5.1). Built (checkpoint 3).
+- **Persistent view state.** `bAlwaysPersistRenderingState` is on. The engine adds a
+  post-process material to a view only when the view has a view state
+  (`UMaterialInterface::OverrideBlendableSettings`), and a scene capture keeps one only with
+  `bCaptureEveryFrame` or `bAlwaysPersistRenderingState`. With both off, the signal material
+  is skipped without a warning and the capture writes plain scene colour (found at the
+  checkpoint 3 build).
 
 ### 2.3 Custom depth cost
 
@@ -124,16 +145,26 @@ minority surfaces tagged.
 
 ### 3.1 Signal target
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 3); the precision test is a Phase 4 functional test.
 
-`RT_Signal` is an RGBA 16-bit float target at render resolution:
+`RT_Signal` is an RGBA 16-bit float target at render resolution, written by `M_IRSignal`
+(`IRSignal.ush`):
 
 | Channel | Content | Unit |
 | --- | --- | --- |
 | R | Apparent temperature offset from ambient | K |
 | G | Class ID (stencil value; 255 marks a material-authored surface) | integer |
-| B | Range along the view ray | m |
-| A | Emissivity | 0 to 1 |
+| B | Range along the view ray, clamped to 60 000 m (also the sky value) | m |
+| A | Unused | |
+
+Alpha is not used because a post-process material's output alpha is not reliably written
+through to the capture target. Emissivity, which an earlier draft put in A, is a property of
+the class and is looked up from the class ID where it is needed (section 3.6). A stencil
+value with no row in the profile reads as class 0. Range is the slant range,
+`depth * sqrt(1 + (x * tan(hfov / 2))^2 + (y * tan(vfov / 2))^2)` for a pixel at `(x, y)`
+in `[-1, 1]` (`FIRGeometry::SlantRangeMeters`); the actor passes the two tangents to the
+material, so the shader does not depend on view uniforms. At 60 000 m a 16-bit float is
+exact to 32 m.
 
 The post-processing chain stores colour as 16-bit floats, which have 11 significant bits.
 The spacing between representable values is 0.0078 K for offsets of 8 to 16 K, 0.016 K
@@ -151,7 +182,7 @@ emissivity and atmosphere, section 3.6), scaled to stay within the same precisio
 
 ### 3.2 Stencil-class provider (default)
 
-Status: Built (Phase 2) in the single-pass material; moved into stage 1 in Phase 3.
+Status: Built (Phase 2); in stage 1 since Phase 3.
 
 - Surfaces are tagged with a Custom Stencil integer class (Render CustomDepth Pass on, plus
   CustomDepth Stencil Value). Tagging is per primitive component, so one mesh has one
@@ -227,11 +258,13 @@ are in `Plugins/InfraredSensor/Data/Scenarios/ScenarioForest.csv`.
   scalars and vectors but not textures, so the texture is bound on each sensor's dynamic
   material instance.
 - Stencil 255 is the material-authored marker and bypasses the lookup. Any other stencil
-  at or beyond `N` reads the background class. As built, such values clamp to the last row
-  through the sampler; Phase 3 changes this to the background class.
-- The scenario is a property of the world, not of a sensor. In Phase 3 the profile and the
-  texture move from `AInfraredSensor` to `AIRThermalEnvironment`, and all sensors share the
-  texture.
+  at or beyond `N` reads the background class (since Phase 3; Phase 2 clamped to the last
+  row through the sampler).
+- The scenario is a property of the world, not of a sensor. Since Phase 3 checkpoint 4 the
+  profile and the texture belong to `AIRThermalEnvironment`, which builds the texture once
+  and rebuilds it only when the profile changes; every sensor binds the same texture on its
+  stage 1 instance. Without an environment, sensors set `NumClasses` to 0 and stage 1 uses
+  its luminance fallback.
 - The solar and thermal-inertia fields are added to the row struct with section 3.5, which
   re-imports the CSV and extends the load-and-assert test.
 
@@ -290,6 +323,18 @@ temperature, all driven by simulation time (section 5):
 Event-driven thermal history (a surface shaded an hour ago, an engine cooling after
 shutoff) needs a stateful transient simulation and is out of scope.
 
+Open questions, to settle at the start of Phase 7:
+
+- **Clock to time of day.** How simulation time drives `TimeOfDay` (FR-16, FR-31). The
+  likely form is a start time and a rate on `AIRThermalEnvironment`,
+  `TimeOfDay = (StartTimeOfDay + SimTime * TimeOfDayRate / 3600) mod 24`, with rate 1 for real
+  time, larger rates for compressed days, and 0 to hold a fixed hour. A fixed hour keyed
+  directly in Sequencer is the alternative for replays.
+- **Ambient and time of day.** Whether `AmbientTemp` stays an authored value or becomes a
+  function of `TimeOfDay` (the "master dial" of term 1), for example a daily curve set by
+  a minimum, a maximum, and the hour of the peak. If derived, an override keeps a directly
+  authored ambient available for tests and fixed-condition scenarios.
+
 ### 3.6 Radiometry and range
 
 Status: Planned (Phase 7).
@@ -316,10 +361,12 @@ temperature (emissivity 1), the convention of radiometric cameras.
 
 ## 4. Stage 2: sensor
 
-Status: Planned (Phase 3 for integration, temporal noise, mapping, and palette; Phase 8
-for the rest). Stage 2 runs once per sensor frame at detector resolution, as materials
+Status: Built (Phase 3, checkpoint 3) for integration, temporal noise, mapping, and
+palette; Phase 8 for the rest. Stage 2 runs once per sensor frame at detector resolution, as materials
 drawn into the sensor's targets with `DrawMaterialToRenderTarget`. The math lives in
-`IRSensor.ush`.
+`IRSensor.ush`. One material, `M_IRSensorStage`, serves both outputs through an `OutputMode`
+parameter; each sensor holds two dynamic instances of it (radiometric and display), so the
+two draws of one frame never depend on a parameter change between them.
 
 ### 4.1 Detector integration
 
@@ -350,8 +397,15 @@ angular through the FOV, growing with normalized range `r`.
   Olano (2020). Integer hashing removes the precision loss of the as-built float hash,
   whose first step `frac(P * 345.45)` keeps about 32 distinct values at detector x = 1280
   and about 8 after one hour of accumulated time. The same frame index and seed always
-  reproduce the same noise. NETD default: 0.05 K. The as-built `NETD` is a uniform
-  amplitude in display units; Phase 3 replaces it.
+  reproduce the same noise. The shader receives the frame index and seed as floats, exact
+  below 2^24, so both are reduced modulo 2^24 on the CPU and the GPU alike; the noise
+  pattern therefore repeats after 2^24 frames (about 6.5 days at 30 Hz). The hash and the
+  Gaussian are implemented in `IRMath.h` (`FIRNoise`) and mirrored exactly by
+  `IRCommon.ush`. NETD default: 0.05 K. Built (checkpoint 3), replacing the Phase 2
+  uniform amplitude in display units. At the interim `ThermalSpan` of 60 K, 0.05 K is
+  0.08 % of the display range, below one 8-bit step, so the default image shows no visible
+  grain where Phase 2 did. Visible grain needs a narrower span or a larger NETD, as on a
+  real camera at high gain.
 - **Fixed pattern.** A per-detector offset and gain from the hash of (x, y, sensor seed),
   independent of frame index. Drift is a function of simulation time (Phase 8).
 
@@ -369,10 +423,12 @@ Dead and hot pixels from the seeded hash, and vignetting, each toggleable (Phase
 
 ### 4.6 Gain control and display mapping
 
-- **Interim mapping (Built, Phase 2).** `V = 0.5 + delta_T / ThermalSpan`: ambient reads
-  mid-grey and plus or minus `ThermalSpan / 2` fills the range, then
-  `V = saturate((V - Level) * Gain)`. It moves into stage 2 in Phase 3 and is replaced by
-  automatic gain control in Phase 8.
+- **Interim mapping (Built, Phase 2; in stage 2 since Phase 3 checkpoint 3).**
+  `V = 0.5 + delta_T / ThermalSpan`: ambient reads mid-grey and plus or minus
+  `ThermalSpan / 2` fills the range, then `V = saturate((V - Level) * Gain)`
+  (`FIRDisplay::DisplayValue`). The luminance fallback of stage 1 is encoded as
+  `delta_T = (luminance - 0.5) * ThermalSpan`, so it maps back to the Phase 2 grey. It is
+  replaced by automatic gain control in Phase 8.
 - **Automatic gain control (Phase 8).** A percentile window of the frame's signal, found by
   a downsampled reduction, maps to 0..1, with manual gain and level override. Temporal
   smoothing uses `alpha = 1 - exp(-dt / tau_agc)`.
@@ -386,17 +442,23 @@ through a 1D gradient texture arrives in Phase 8. Selection is a per-sensor para
 
 Detector integration, optics, detector response, noise (temporal and fixed pattern),
 radiometric output (apparent temperature in kelvin, 32-bit float), gain control and
-mapping, palette, display output (8-bit).
+mapping, palette, display output (a 16-bit float target in the session, the same as
+Phase 2; 8-bit PNG on disk, section 6.4). The display target's alpha is not defined after
+`DrawMaterialToRenderTarget` with an opaque material, so a widget shows it through a
+user-interface material that ignores alpha (`M_IRDisplayUI`, `asset-reference.md`).
 
 ## 5. Time and determinism
 
 ### 5.1 Simulation clock
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 3), realtime mode.
 
-`UIRSimClockSubsystem` holds the simulation time in double precision. In realtime mode it
-advances by the world's delta time. Each sensor's frame index is
-`floor(SimTime * FrameRateHz)`. A sensor captures and runs stage 2 only when its frame index
+`UIRSimClockSubsystem` provides the simulation time in double precision. In realtime mode it
+is the world's time (`UWorld::GetTimeSeconds`), which advances by the world's delta time,
+stops while the game is paused, and follows time dilation. Each sensor's frame index is
+`floor(SimTime * FrameRateHz + 0.001)` (`FIRTiming::FrameIndex`). The 0.001-frame tolerance
+absorbs floating-point error in accumulated time, which would otherwise repeat one index and
+skip the next at a frame boundary. A sensor captures and runs stage 2 only when its frame index
 advances, and holds its last frame otherwise. The image therefore updates at the sensor's
 rate, as a real camera's does, whatever the render rate, and at render rates above the
 sensor rate the capture cost drops proportionally. In realtime mode, when the render rate
@@ -454,7 +516,15 @@ reproduces zoom, palette, ambient, and other changes.
 `IIRFrameSink` receives each sensor frame: sensor identity, frame index, simulation time,
 pose, a parameter snapshot, and the stage 2 targets.
 
-- **Display sink.** Binds the display target to a widget (Phase 3).
+- **Display sink.** Built (Phase 3, checkpoint 4): `UIRDisplayWidget`, the C++ base class of
+  `WBP_IRDisplay`. It shows one sensor's display target in an Image named `SensorImage`
+  through `M_IRDisplayUI`, upscaled with nearest or bilinear filtering (FR-25,
+  `IRDisplay.ush`). The sensor is set with `SetSensor`, or else found at construction: the
+  first sensor whose owning actor has the widget's `SensorTag`, or the first sensor in the
+  world. Sinks are called on the game thread after a frame is queued for rendering; a sink
+  that keeps data must copy it before the next frame. The frame carries the sensor, frame
+  index, simulation time, pose, horizontal field of view, and both stage 2 targets; the
+  parameter snapshot arrives with the disk sink.
 - **Disk sink.** Reads targets back with `FRHIGPUTextureReadback` (asynchronous; the copy is
   polled, not waited on) and writes files through the engine's ImageWriteQueue module. A
   bounded number of frames is in flight. In fixed-step mode a full queue holds the next
@@ -510,14 +580,19 @@ option is recorded in `backlog.md`.
 
 World parameters live on `AIRThermalEnvironment` and are written to `MPC_IRWorld`; sensor
 parameters live on each `UIRSensorComponent` and are written to that sensor's dynamic
-material instances (FR-28). Defaults are the C++ initializers (NFR-8).
+material instances (FR-28). Defaults are the C++ initializers (NFR-8). Built (checkpoint 4):
+`MPC_IRWorld` holds only the world scalars built so far (`AmbientTemp`); each phase adds its
+own. The environment ticks before the sensors (`TG_PrePhysics` against
+`TG_PostUpdateWork`), so a sensor frame always uses the current frame's world values. The
+sensor ticks after movement and animation, so its capture uses the rig's final pose for the
+frame.
 
 #### World parameters
 
 | Parameter | Unit / range | Default | Phase |
 | --- | --- | --- | --- |
-| `AmbientTemp` | °C, -50 to 60 | 15 | Built (2), moves in 3 |
-| `ScenarioProfile` | DataTable (not an MPC value) | Forest | Built (2), moves in 3 |
+| `AmbientTemp` | °C, -50 to 60 | 15 | Built (2; on the environment since 3) |
+| `ScenarioProfile` | DataTable (not an MPC value) | Forest (`DT_Scenario_Forest`) | Built (2; on the environment since 3) |
 | `ThermalMode` | bool | off | 6 |
 | `TimeOfDay` | h, 0 to 24 | 12 | 7 |
 | `SunDirection` | unit vector | from level light | 7 |
@@ -528,20 +603,26 @@ material instances (FR-28). Defaults are the C++ initializers (NFR-8).
 
 #### Sensor parameters
 
+All on `UIRSensorComponent`. Ranges are the setters' clamps (`IRSensorComponent.h`). The
+defaults equal the default sensor preset (`BosonPlus640_50`) at Preview fidelity; the
+`InfraredSensor.Presets.Csv` test checks them against the CSV.
+
 | Parameter | Unit / range | Default | Phase |
 | --- | --- | --- | --- |
-| `SensorPreset` | DataTable row | Boson+ 640, 50° | 3 |
-| `DetectorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1), default changes in 3 |
-| `SupersampleFactor` (`k`) | 1 to 4 | 1 | 3 |
-| `FrameRateHz` | 1 to 60 | 30 | 3 |
-| `BaseFOV` | horizontal degrees, 1 to 170 | from preset | Built (1) |
-| `Zoom`, `ZoomMin`, `ZoomMax` | ratio | 1, 1, 10 | Built (1) |
+| `SensorPreset` | preset table row | `BosonPlus640_50` | Built (3) |
+| `SensorResolution` | px, 16 to 4096 per axis | 640×512 | Built (1; clamped setter 3) |
+| `SupersampleFactor` (`k`), or `Fidelity` | 1 to 4; Preview, Standard, Reference | 1 (Preview) | Built (3) |
+| `FrameRateHz` | 1 to 60 | 30 | Built (3) |
+| `bTrimCapture` | bool | on | Built (3) |
+| `BaseFOV` | horizontal degrees, 1 to 170 | 50 (from the preset) | Built (1) |
+| `Zoom`, `ZoomMin`, `ZoomMax` | ratio, 0.1 to 100; zoom within the limits | 1, 1, 10 | Built (1) |
 | `ProviderMode` | stencil, material, zero-touch | stencil | Built (2) |
-| `NETD` | K, 0 to 1 | 0.05 | Built (1, display units), K in 3 |
-| `NoiseSeed` | int32 | 0 | 3 |
-| `Gain`, `Level` | ratio, offset | 1, 0 | Built (1) |
-| `ThermalSpan` | K, 0.01 or more (interim) | 60 | Built (2) |
-| `Palette` | white-hot, black-hot, ironbow | white-hot | Built (1, index), enum in 3 |
+| `NETD` | K, 0 to 1 | 0.03 (from the preset) | Built (1, display units; K since 3) |
+| `NoiseSeed` | 0 to 2^24 - 1 | 0 | Built (3) |
+| `Gain` | ratio, 0 to 100 | 1 | Built (1) |
+| `Level` | display offset, -1 to 1 | 0 | Built (1) |
+| `ThermalSpan` | K, 0.01 to 1000 (interim) | 60 | Built (2) |
+| `Palette` | white-hot, black-hot (ironbow in 8) | white-hot | Built (1 as an index; enum since 3) |
 | `GainControlMode` | manual, automatic | manual | 8 |
 | `RangeRef` (`R_ref`) | m | from preset | 7 |
 | `BlurRadiusTexels` | texels | 0.5 | 8 |
@@ -550,47 +631,61 @@ material instances (FR-28). Defaults are the C++ initializers (NFR-8).
 
 ### 7.2 Runtime control API
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 5); Sequencer write-through is verified in Phase 5.
 
-As built, the actor re-reads its properties every tick, so values edited in the details
-panel during play take effect on the next frame. The properties are `protected` and have no
-setters, so widgets, controllers, and level scripts have no supported way to change them,
-and the editor-only `ClampMin` metadata does not validate runtime writes.
+Each parameter has one validated setter, a `BlueprintCallable` function that is also the
+property's `BlueprintSetter`, so Blueprint writes go through it. A setter clamps to the
+documented range, ignores non-finite input (`FIRParamRange::ClampFinite`), applies on the
+next sensor frame, and raises `OnSettingsChanged` when the value changes. Getters are
+`BlueprintPure`. Animatable properties are `Interp`, so Sequencer keys them. Sequencer
+calls a function named `Set` plus the property name when one exists, which these setters
+are; whether it does so for every type is checked in Phase 5. Writes that bypass the setters
+(the details panel, Sequencer without a setter) are clamped again when the sensor renders, so
+no path reaches the shaders out of range.
 
-From Phase 3, each parameter has one validated setter (a `BlueprintCallable` function, also
-named as the property's `BlueprintSetter`) that clamps to the documented range, applies on
-the next sensor frame, and raises an `OnSettingsChanged` event for user interfaces. Getters
-are `BlueprintPure`. Properties are `Interp`, so Sequencer keys them; routing Sequencer
-writes through the setters is verified in Phase 5.
+Grouped and derived calls: `ApplySensorPreset` (detector format, frame rate, NETD, and
+BaseFOV from one preset row; returns false and changes nothing when the row is missing),
+`SetFidelity` and `GetFidelity`, `SetZoomLimits`, `GetEffectiveFOV`, and
+`GetEffectiveSupersampleFactor` (after the render-pixel cap). The environment has
+`SetAmbientTemp` and `SetScenarioProfile`.
 
 ### 7.3 Input bindings
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 5B) for zoom, gain, level, palette, provider, and active
+sensor; gain-control toggle in Phase 8, recording start and stop in Phase 5.
 
-The plugin ships an Enhanced Input mapping context (`IMC_IRSensorDefault`) and input actions
-for zoom, palette cycle, gain, level, gain-control toggle, provider cycle, active-sensor
-cycle, and recording start and stop. A small binding helper connects them to the active
-sensor's API. They are thin assets validated by load-and-assert tests, and their default
-keys are recorded in `asset-reference.md`. Projects can use their own bindings and call the
-API directly.
+The plugin ships an Enhanced Input mapping context (`IMC_IRSensorDefault`) and input actions;
+their default keys are in `asset-reference.md` section 4.2. `UIRSensorInputComponent` ("IR
+Sensor Input") connects them to the active sensor's API: add it to any actor in the level.
+At BeginPlay it adds the mapping context to the first local player and pushes an input
+component of its own onto that player's controller, so it works on a placed actor, a pawn,
+or the controller alike. Zoom and gain step multiplicatively and level additively, through
+the validated setters (`FIRStep`, unit-tested); palette and provider cycle through their
+enums; the next-sensor action makes the next sensor in the world (ordered by name) active
+and raises `OnActiveSensorChanged`, which a display widget can follow with `SetSensor`. The
+assets are referenced softly and loaded at BeginPlay, so a missing asset disables only its
+control, with a warning. Projects can remap keys in the asset, supply their own assets, or
+call the API directly.
 
 ## 8. Configuration
 
-Status: Planned (shared settings Phase 3, recording and local settings Phase 5, engine
-discovery Phase 4).
+Status: shared settings built (Phase 3); engine discovery Phase 4; recording and local
+settings Phase 5.
 
 ### 8.1 Plugin settings
 
 Two `UDeveloperSettings` classes use the engine configuration hierarchy:
 
 - **`UIRSensorSettings`** (`config=Game`, `defaultconfig`): shared project settings, shown
-  under Project Settings and saved to `Config/DefaultGame.ini` in section
-  `[/Script/InfraredSensor.IRSensorSettings]`, which is committed. Output root (default
-  `Saved/IRRecordings`), encoder argument templates, default presets, warm-up frame count,
-  render-pixel cap, radiometric channel set.
+  under Project Settings, Plugins, IR Sensor, and saved to `Config/DefaultGame.ini` in
+  section `[/Script/InfraredSensor.IRSensorSettings]`, which is committed. Built
+  (checkpoint 5): render-pixel cap (`MaxRenderMegapixels`, 12) and the sensor preset table
+  (`SensorPresetTable`, `DT_SensorPresets`). Phase 5 adds the output root (default
+  `Saved/IRRecordings`), encoder argument templates, warm-up frame count, and radiometric
+  channel set. Default presets are not settings: they are the C++ property defaults (NFR-8).
 - **`UIRSensorLocalSettings`** (`config=EditorPerProjectUserSettings`): machine-local
   settings, shown under Editor Preferences and saved under `Saved/Config`, which is
-  git-ignored. Encoder executable path (default `ffmpeg` on `PATH`).
+  git-ignored. Encoder executable path (default `ffmpeg` on `PATH`). Phase 5.
 
 ### 8.2 Engine discovery for scripts
 
@@ -611,18 +706,21 @@ repository-level environment file is used.
 
 ## 9. Presets
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3, checkpoint 5).
 
 ### 9.1 Sensor presets
 
 `Plugins/InfraredSensor/Data/Sensors/SensorPresets.csv`, imported into
 `DT_SensorPresets` (`FIRSensorPresetRow`). Columns: `Name`, `DetectorX`, `DetectorY`,
-`PixelPitchUm`, `FrameRateHz`, `NETD_K`, `HFOVDeg`, `Source`. Initial rows:
+`PixelPitchUm`, `FrameRateHz`, `NETD_K`, `HFOVDeg`, `Source`. NETD is the datasheet's upper
+bound. A preset is applied by `ApplySensorPreset` or by choosing it in the details panel; it
+fills in the parameters once, and they stay individually editable. Pixel pitch is carried
+for the optics model (Phase 8). Rows:
 
 | Name | Detector | Frame rate | NETD | HFOV | Source |
 | --- | --- | --- | --- | --- | --- |
 | Lepton35 | 160×120 | 8.7 Hz | 0.05 K | 57° | Teledyne FLIR Lepton 3/3.5 datasheet |
-| BosonPlus640_50 | 640×512 | 30 Hz | 0.05 K | 50° | Boson+ specifications (Professional grade, 9.2 mm lens) |
+| BosonPlus640_50 | 640×512 | 30 Hz | 0.03 K | 50° | Boson+ datasheet Rev 114 (Professional grade, ≤30 mK; Industrial ≤20 mK) and Boson+ lens table (9.2 mm, 50°) |
 | ZenmuseH30T | 1280×1024 | 30 Hz | 0.05 K | 36° | H30T specifications; HFOV derived from the 45.2° diagonal and 5:4 format |
 
 ### 9.2 Fidelity presets
@@ -645,7 +743,9 @@ under about 2 ms even with every Phase 8 effect. Capture cost grows with effecti
 pixels (detector pixels times `k^2`) plus a fixed per-view cost, and depends heavily on the
 show flags.
 
-Provisional estimates for the reference hardware, until replaced by benchmark measurements.
+Provisional estimates for the reference hardware, made before any measurement. The
+measurements below supersede them for the light benchmark scene; the dense-forest column
+stays an estimate until the Phase 9 forest variant is measured.
 They scale from published UE5 results for the RTX 4060 Laptop GPU at 1080p native (62, 48,
 27, and 19 fps across low to cinematic presets in a dense UE5 title), with the beauty view
 of the current light test scene at about 12 ms:
@@ -660,6 +760,93 @@ of the current light test scene at about 12 ms:
 Recording with the beauty view disabled removes the beauty-view cost; the H30T at Standard
 fidelity is then estimated at about 25 ms per frame in a dense forest.
 
+#### Phase 3 sign-off measurements (2026-11-01)
+
+Runs `IRBenchmark_20261101-221120` (preset sweep) and `IRBenchmark_20261101-221226`
+(resolution sweep): benchmark map `IRBenchmark`, standalone game at 1920×1080, D3D12,
+UE 5.5.4, reference hardware (7956 MB dedicated video memory reported) in
+maximum-performance power mode, 60 warm-up and 300 measured frames per configuration, the
+full Phase 3 pipeline (stages 1 and 2, trimmed capture, environment). The sensor captures on
+every frame (section 10.3), so these are worst cases for live use. GPU time covers the whole
+frame, beauty view included.
+
+Preset sweep (trimmed):
+
+| Preset | Fidelity | `k` (effective) | Render pixels | GPU median | GPU p95 | Frame median | Texture memory over the smallest |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Lepton35 (160×120) | Preview | 1 | 0.02 MP | 8.76 ms | 11.67 ms | 10.15 ms (99 fps) | 0 MB |
+| Lepton35 | Standard | 2 | 0.08 MP | 9.35 ms | 12.80 ms | 10.73 ms | 0 MB |
+| Lepton35 | Reference | 4 | 0.31 MP | 8.81 ms | 11.69 ms | 10.18 ms | 2 MB |
+| BosonPlus640_50 (640×512) | Preview | 1 | 0.33 MP | 8.84 ms | 11.72 ms | 10.16 ms (98 fps) | 9 MB |
+| BosonPlus640_50 | Standard | 2 | 1.31 MP | 8.93 ms | 11.82 ms | 10.15 ms | 17 MB |
+| BosonPlus640_50 | Reference | 4 | 5.24 MP | 9.59 ms | 12.47 ms | 10.71 ms | 47 MB |
+| ZenmuseH30T (1280×1024) | Preview | 1 | 1.31 MP | 9.04 ms | 11.96 ms | 10.23 ms | 39 MB |
+| ZenmuseH30T | Standard | 2 | 5.24 MP | 9.56 ms | 12.50 ms | 10.70 ms (93 fps) | 69 MB |
+| ZenmuseH30T | Reference | 3 (cap) | 11.80 MP | 11.08 ms | 14.03 ms | 12.19 ms (82 fps) | 119 MB |
+
+Resolution sweep at `k = 1`, against the checkpoint 2 baseline below:
+
+| Detector | GPU median, untrimmed | GPU median, trimmed | Trim saving | Change since baseline (untrimmed / trimmed) |
+| --- | --- | --- | --- | --- |
+| 640×512 | 10.83 ms | 8.82 ms | 2.01 ms | +0.71 / +0.11 ms |
+| 1280×1024 | 12.86 ms | 8.98 ms | 3.88 ms | +1.89 / +0.12 ms |
+| 2560×2048 | 20.54 ms | 10.18 ms | 10.36 ms | +4.68 / +0.67 ms |
+
+Findings:
+
+- **Capture cost.** Trimmed, the capture and both stages cost about 0.18 to 0.29 ms per
+  render megapixel (linear fits over the two sweeps); the most expensive combination, the
+  H30T at Reference (`k = 3` after the cap), adds 2.3 ms of GPU time over the cheapest.
+  Untrimmed costs about 2.0 ms per render megapixel.
+- **Change since the baseline.** The trimmed capture moved by at most 0.7 ms, which includes
+  stage 2. The untrimmed capture became 0.7 to 4.7 ms more expensive. Candidate causes, not
+  separated: the persistent view state required since checkpoint 3 (section 2.2), the HDR
+  capture source, and the default field of view changing from 90° to 50° (a different
+  view of the map). Only the trimmed capture is used by the sensor; the question is in
+  `backlog.md`.
+- **Texture memory.** The RHI statistic grows by 32.5 MB per megapixel in the resolution
+  sweep and 9.9 MB per render megapixel in the preset sweep. That matches the sensor's own
+  targets exactly (8 + 16 + 8 bytes per detector pixel for the signal, radiometric, and
+  display targets at `k = 1`; only the 8-byte signal target scales with `k`), so the
+  statistic does not include the transient scene textures the renderer allocates per
+  frame. The figures are a lower bound: the sensor's persistent targets peak at 119 MB over
+  the smallest configuration, at 1.8 GB of 7.96 GB in total. A measurement that includes the
+  scene textures is in `backlog.md`.
+
+NFR-3, checked against these runs:
+
+| Requirement | Measured | Result |
+| --- | --- | --- |
+| Live: Boson+ 640 at Preview with a 1080p beauty view, 20 fps or more (target 30) | 98 fps (frame median 10.16 ms), capturing every frame | Met |
+| Recording: H30T at Standard, 5 frames per second or more | 93 fps with the beauty view still rendering (frame median 10.70 ms); recording disables it in Phase 5 | Met |
+| The capture renders only what the signal requires | Trimmed show flags, fixed exposure, no bloom (section 2.2); trim saves 2.0 to 10.4 ms | Met |
+| Video memory within 8 GB for every preset combination; the cap lowers `k` where needed | The cap lowers the H30T at Reference to `k = 3` (11.80 MP); persistent targets at most 119 MB, the process 1.8 GB; transient scene textures not measured (lower bound) | Met, with the stated limit |
+
+All figures are for the light benchmark scene. Dense scenes are measured in Phase 9.
+
+#### Measured baseline (2026-10-26)
+
+Run `IRBenchmark_20261026-133336`: benchmark map `IRBenchmark` (engine content, light scene),
+standalone game at 1920×1080, D3D12, UE 5.5.4, reference hardware in maximum-performance
+power mode. 60 warm-up frames and
+301 measured frames per configuration (the runner recorded one extra frame per
+configuration in this run; corrected afterwards). GPU time covers the whole frame: the 1080p
+beauty view and the sensor capture.
+
+| Detector | Render pixels | GPU median, untrimmed | GPU median, trimmed | Trim saving | Frame median, trimmed |
+| --- | --- | --- | --- | --- | --- |
+| 640×512 | 0.33 MP | 10.12 ms | 8.71 ms | 1.41 ms | 9.84 ms |
+| 1280×1024 | 1.31 MP | 10.96 ms | 8.86 ms | 2.10 ms | 9.98 ms |
+| 2560×2048 | 5.24 MP | 15.86 ms | 9.51 ms | 6.35 ms | 10.53 ms |
+
+Checkpoint 2, before the two-stage pipeline. A linear fit over the three resolutions gives a
+marginal capture cost of about 1.17 ms per
+render megapixel untrimmed and 0.16 ms trimmed. The trimmed capture saves 1.4 ms at 640×512
+and 6.4 ms at 2560×2048, the stand-in for 1280×1024 at `k = 2`. In this light scene the
+estimates above overstate capture cost several times over; they remain the reference for
+dense scenes until the Phase 9 forest variant is measured. Every configuration exceeds the
+NFR-3 live floor of 20 fps by a wide margin.
+
 ### 10.2 Levers
 
 - Trimmed show flags (section 2.2), the largest single saving.
@@ -667,18 +854,54 @@ fidelity is then estimated at about 25 ms per frame in a dense forest.
 - Supersample factor `k`, the main quality-for-cost dial.
 - Beauty view disabled during recording.
 - Tag minority surfaces only (section 2.3).
-- Scene-texture extents exclusion and the render-pixel cap for video memory.
+- The render-pixel cap for video memory (and, on later engine versions, scene-texture
+  extent exclusion).
 
 ### 10.3 Benchmark mode
 
-Status: Planned (Phase 3).
+Status: Built (Phase 3: resolution sweep in checkpoint 2, preset sweep and texture memory in
+checkpoint 6).
 
-A committed benchmark map (`Plugins/InfraredSensor/Content/Maps/IRBenchmark`, with a dense
-forest variant in Phase 9) and a fixed camera sequence. The benchmark renders each
-combination of sensor and fidelity preset and writes one CSV row per frame: preset names,
-frame index, GPU time, game-thread time, render-thread time, and video memory in use. The
-power mode is recorded in the run's header. Measured medians replace the estimates in
-section 10.1.
+`UIRBenchmarkSubsystem` runs a sweep during play, started from the console. It acts on the
+first `UIRSensorComponent` in the world:
+
+- `IR.Benchmark [MeasuredFrames=300] [WarmupFrames=60]`, the resolution sweep: detector
+  resolutions 640×512, 1280×1024, and 2560×2048 at `k = 1`, each with the capture untrimmed
+  and trimmed. Kept as in the checkpoint 2 baseline so runs stay comparable; 2560×2048 has
+  the render pixels of 1280×1024 at `k = 2`.
+- `IR.Benchmark Presets [MeasuredFrames=300] [WarmupFrames=60]`, the preset sweep: every row
+  of the sensor preset table at Preview, Standard, and Reference fidelity, trimmed. The
+  requested and effective `k` are both recorded, so the render-pixel cap is visible (the H30T
+  at Reference renders at `k = 3`).
+- Per configuration: the warm-up frames are discarded (they also absorb the latency of GPU
+  timing), then the measured frames are recorded while the sensor turns through one full
+  yaw revolution, stepped per frame so every configuration renders the same views.
+- The sensor renders a frame on every engine tick during a run
+  (`UIRSensorComponent::SetRenderEveryTick`), so each measured frame includes one capture.
+  This is the worst case: at its own frame rate a sensor captures at most that often, so a
+  configuration that meets a target here meets it in live use.
+- Frame-rate limits (`t.MaxFPS`, `r.VSync`) are lifted during the run and restored after it,
+  together with the sensor's preset, resolution, `k`, frame rate, NETD, BaseFOV, trim, and
+  world rotation. GPU time is unaffected by frame caps; frame time is not.
+- Output in `Saved/IRBenchmarks/`:
+  - `IRBenchmark_<time>_frames.csv`, one row per measured frame: `config`, `preset`,
+    `k_effective`, `detector_x`, `detector_y`, `trimmed`, `frame`, `frame_ms`, `game_ms`,
+    `render_ms`, `gpu_ms`;
+  - `_summary.csv`, one row per configuration: `config`, `preset`, `fidelity`, `k_requested`,
+    `k_effective`, `detector_x`, `detector_y`, `render_mp`, `trimmed`, `frames`, the medians
+    of each time, the 95th-percentile GPU time, and `texture_mb`;
+  - `_info.txt`: mode, engine version, RHI, map, viewport size, frame counts, render-pixel
+    cap, and the adapter's dedicated video memory. The power mode is recorded by hand.
+- `texture_mb` is the texture memory the RHI reports at the end of the configuration
+  (`RHIGetTextureMemoryStats`, streaming plus non-streaming, render targets included). It
+  covers every texture in the process, so the differences between configurations, not the
+  absolute value, show what a sensor's targets and the enlarged scene textures cost.
+
+Runs use the committed benchmark map (`Plugins/InfraredSensor/Content/Maps/IRBenchmark`,
+engine content only; a dense forest variant follows in Phase 9), in a standalone game at
+1920×1080, with the laptop on mains power in its maximum-performance mode. GPU time is the
+cost measure; it covers the whole frame, so the difference between the untrimmed and trimmed
+rows is the capture saving. Measured medians replace the estimates in section 10.1.
 
 ## 11. Resolution- and range-agnostic strategy
 
@@ -693,39 +916,39 @@ section 10.1.
 
 ## 12. Plugin layout
 
-Built (Phases 1 and 2):
+Built (Phases 1 and 2, and Phase 3 so far):
 
 ```
 Plugins/InfraredSensor/
   InfraredSensor.uplugin
-  Data/Scenarios/ScenarioForest.csv
-  Shaders/IRPostProcess.ush
+  Data/Scenarios/ScenarioForest.csv, Data/Sensors/SensorPresets.csv
+  Shaders/IRCommon.ush, IRSignal.ush, IRSensor.ush, IRDisplay.ush
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
-              InfraredScenarioTypes.h
-    Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp,
-              Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp
+              InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h,
+              IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
+              IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h, IRSensorSettings.h,
+              IRSensorInputComponent.h
+    Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
+              IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
+              IRDisplayWidget.cpp, IRSensorSettings.cpp, IRSensorInputComponent.cpp,
+              Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
+              Tests/IRMathTests.cpp, Tests/IRSensorControlTests.cpp
   Content/
-    MPC_IRSensor, M_IRPostProcess, RT_IRSensor, WBP_IRDisplay,
-    Scenarios/ScenarioForest
+    MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
+    Scenarios/DT_Scenario_Forest, Sensors/DT_SensorPresets, Input/IMC_IRSensorDefault,
+    Input/IA_IR*, Maps/IRBenchmark
 ```
 
 Planned:
 
-- `Data/Sensors/SensorPresets.csv` (Phase 3).
-- `Shaders/IRCommon.ush` (PCG hash, encoding), `IRSignal.ush` (stage 1), `IRSensor.ush`
-  (stage 2), replacing `IRPostProcess.ush` (Phase 3).
-- Source: `IRSensorComponent`, `IRThermalEnvironment`, `IRSimClockSubsystem`,
-  `IRSensorTypes` (presets, frame structs), `IRFrameSink`, `IRDisplaySink` (Phase 3);
-  `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorSettings` (Phase 5).
-- Content (Phase 3): `M_IRSignal` and `M_IRSensorStage` replace `M_IRPostProcess`;
-  `MPC_IRSensor` is narrowed to world parameters and renamed `MPC_IRWorld`; `RT_IRSensor`
-  is removed; `Scenarios/ScenarioForest` is renamed `DT_Scenario_Forest`;
-  `Sensors/DT_SensorPresets`; `Input/IMC_IRSensorDefault` and input actions;
-  `Maps/IRBenchmark`. Phase 6: `MF_IRAuthoredThermal`.
-- Module dependencies added as features land: `EnhancedInput`, `DeveloperSettings`
-  (Phase 3); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
+- Source: `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorLocalSettings`
+  (Phase 5).
+- Content: `MF_IRAuthoredThermal` (Phase 6).
+- Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
+  4); `DeveloperSettings` (built, 5A); `EnhancedInput` (built, 5B; the plugin descriptor
+  declares the Enhanced Input plugin); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
   (Phase 5). Editor-only integration, if any, goes in a separate `InfraredSensorEditor`
   module.
 
@@ -841,3 +1064,56 @@ automation tests (NFR-8).
   exists, then radiance, reproducing sub-pixel hot-target dominance.
 - **2026-10-20** New types use the `IR` prefix; `AInfraredSensor` and `FInfraredSensorMath`
   keep their names.
+- **2026-10-25** Scene-texture extent exclusion is not used: the per-capture property is
+  absent from UE 5.5. The render-pixel cap limits capture memory instead; the property is
+  adopted when the minimum engine version rises.
+- **2026-10-26** The signal target uses R, G, and B (offset, class ID, range); alpha is
+  unused and emissivity is looked up from the class. Rationale: post-process output alpha is
+  not reliably written to the capture target, and emissivity is a class property.
+- **2026-10-26** Stage 2 is one material with an `OutputMode` parameter and two dynamic
+  instances per sensor (radiometric and display), so the two draws of a frame need no
+  parameter change between them.
+- **2026-10-26** The display output keeps the Phase 2 format (16-bit float target, value
+  written unencoded) so the image matches Phase 2 at zero noise; colour management is
+  revisited with the display sink.
+- **2026-10-26** Slant range uses field-of-view tangents passed by the actor rather than
+  view uniforms, so the formula is shared with a unit-tested C++ mirror.
+- **2026-10-26** Scene captures keep a persistent view state (`bAlwaysPersistRenderingState`),
+  because the engine applies post-process materials only to views with a view state and the
+  sensor no longer captures every frame. Found from the UE 5.5 source after the signal
+  material was skipped silently.
+- **2026-10-26** The display is shown in widgets through `M_IRDisplayUI`, a user-interface
+  material that ignores alpha, because stage 2 leaves the display target's alpha at 0 and an
+  Image bound to the render target directly drew nothing.
+- **2026-10-26** The sensor component creates its own scene capture at BeginPlay rather
+  than being one, so its public surface is only sensor parameters and every capture setting
+  stays in C++. The cost is no in-editor frustum; the wrapper actor shows an editor-only
+  arrow instead.
+- **2026-10-26** Default material, collection, and scenario references are set in C++
+  constructors, so a newly placed sensor, environment, or display widget works without
+  setup; the load-and-assert tests (Phase 4) guard the asset paths.
+- **2026-10-26** The display widget finds its sensor by actor tag, or takes the first sensor,
+  so a level can show a sensor without Blueprint wiring; `SetSensor` overrides it.
+  Nearest-filtered display snaps the UV to detector centres in the material, so one bilinear
+  target serves both filters and the filter changes without recreating the target.
+- **2026-10-27** The Boson+ 640 preset uses NETD 0.03 K, the Professional-grade bound in the
+  Boson+ datasheet; the earlier 0.05 K was not supported by the datasheet. The component's
+  defaults follow the default preset (NETD 0.03 K, BaseFOV 50°), checked by a test.
+- **2026-10-27** A sensor preset fills in the parameters once; the parameters stay the
+  source of truth and stay editable. Fidelity is derived from the supersample factor rather
+  than stored, so the two cannot disagree.
+- **2026-10-27** Setters clamp and broadcast `OnSettingsChanged`; the render path clamps
+  again, because the details panel and Sequencer can write properties directly. The palette
+  index became the `EIRPalette` enum.
+- **2026-11-01** The input helper pushes its own Enhanced Input component onto the first
+  local player's controller rather than using its owner's, so it works on any actor; a
+  pawn's own input component exists only while it is possessed. Input assets are soft
+  references loaded at BeginPlay, so their absence never fails at startup.
+- **2026-11-01** Default keys avoid WASD, the mouse look axes, and the engine's debug keys
+  (debug camera on `;`, Gameplay Debugger on `'` and, while it is open, Tab and the numeric
+  keypad); level moved to `.` and `,` and next sensor to N after the first build. Held keys
+  repeat through a Pulse trigger, so one handler serves wheel notches and key presses alike
+  (one step per trigger).
+- **2026-11-01** Phase 3 signed off against the measured figures in section 10.1: NFR-3 met
+  in the light benchmark scene. Texture memory is reported as a lower bound, because the
+  RHI statistic leaves out per-frame scene textures.

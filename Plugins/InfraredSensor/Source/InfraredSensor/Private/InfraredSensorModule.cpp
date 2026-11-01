@@ -6,10 +6,12 @@
 
 #define LOCTEXT_NAMESPACE "FInfraredSensorModule"
 
+DEFINE_LOG_CATEGORY(LogInfraredSensor);
+
 void FInfraredSensorModule::StartupModule()
 {
 	// Map <Plugin>/Shaders to the virtual path /Plugin/InfraredSensor so that material
-	// Custom nodes can do: #include "/Plugin/InfraredSensor/IRPostProcess.ush"
+	// Custom nodes can include, for example, "/Plugin/InfraredSensor/IRSignal.ush".
 	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("InfraredSensor"));
 	if (Plugin.IsValid())
 	{

@@ -4,7 +4,7 @@
 
 /**
  * Pure, stateless math helpers for the IR sensor. Kept free of engine state so they
- * can be unit-tested, and so the C++ mirrors the HLSL in Shaders/IRPostProcess.ush.
+ * can be unit-tested, and alongside IRMath.h, which mirrors the HLSL in Shaders/.
  */
 struct FInfraredSensorMath
 {

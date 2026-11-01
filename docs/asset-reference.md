@@ -5,56 +5,180 @@ here. This is the reference for understanding or reproducing them. Values driven
 runtime are marked as such; their authoritative source is the C++, not the asset. The
 data-and-assets convention this follows is in `design.md` section 13.
 
-Sections 1 to 6 describe the assets as built (Phases 1 and 2). Section 7 lists the planned
-asset changes. Section 8 lists the load-and-assert checks.
+Sections 1 to 7 describe the assets as built (retired assets are kept for reference, marked
+as such). Section 8 lists the planned asset changes. Section 9 lists the load-and-assert
+checks.
 
-## 1. MPC_IRSensor (Material Parameter Collection)
+## 1. MPC_IRWorld (Material Parameter Collection)
 
-Scalar parameters: `Time`, `NETD`, `PaletteIndex`, `Gain`, `Level` (Phase 1), and
-`ProviderMode`, `AmbientTemp`, `ThermalSpan` (Phase 2).
+World parameters shared by all sensors (`design.md` section 7.1). Scalar parameters:
+`AmbientTemp` (default `15.0` °C). Each later phase adds its own world scalars (thermal mode,
+time of day, sun, cloud, atmosphere).
 
-The asset only registers these names. Stored default values are not authoritative:
-`AInfraredSensor` writes all of them to the collection every tick from its C++
-properties, whose defaults are the source of truth (`InfraredSensorActor.h`):
-`NETD = 0.03`, `Gain = 1.0`, `Level = 0.0`, `PaletteIndex = 0`, `ProviderMode = 0`
-(Stencil), `AmbientTemp = 15.0`, `ThermalSpan = 60.0`; `Time` is accumulated seconds since
-BeginPlay. The stored asset defaults mirror these values.
+The asset only registers the names; stored default values are not authoritative.
+`AIRThermalEnvironment` writes `AmbientTemp` every tick from its C++ property, and
+`M_IRSensorStage` reads it. Without an environment in the level, materials see the stored
+default.
 
-## 2. M_IRPostProcess (Material)
+History: named `MPC_IRSensor` in Phases 1 and 2, holding every runtime parameter (`Time`,
+`NETD`, `PaletteIndex`, `Gain`, `Level`, `ProviderMode`, `AmbientTemp`, `ThermalSpan`).
+Renamed and narrowed to world parameters in Phase 3 checkpoint 4; the sensor parameters
+are set on each sensor's dynamic material instances (sections 2 and 6).
 
-- Material Domain: Post Process. Blendable location: the default (after tonemapping).
-- A single Custom node:
+## 2. Pipeline materials
+
+All shader math is in `Plugins/InfraredSensor/Shaders`, reached through the virtual path
+`/Plugin/InfraredSensor` that the plugin module maps at startup. The materials are only the
+wiring. Parameters marked "set at runtime" are written by `AInfraredSensor` on a dynamic
+instance before each sensor frame; their stored defaults only matter in the material
+preview.
+
+### 2.1 M_IRSignal (stage 1)
+
+- Material Domain: Post Process. Blendable Location: Replacing the Tonemapper. Output
+  Alpha: off.
+- A single Custom node, output connected to Emissive Color:
   - Output Type: CMOT Float 3.
-  - Include File Paths: `/Plugin/InfraredSensor/IRPostProcess.ush` (a virtual shader
-    path mapped by the plugin module to `Plugins/InfraredSensor/Shaders`).
-  - Code: `return IRProcess(SceneColor.rgb, SceneUV, View.ViewSizeAndInvSize.xy, Time, NETD, PaletteIndex, Gain, Level, ProviderMode, AmbientTemp, ThermalSpan, Stencil, ClassLUT, ClassLUTSampler, NumClasses);`
+  - Include File Paths: `/Plugin/InfraredSensor/IRSignal.ush`.
+  - Code: `return IRSignal(SceneColor, Stencil, DepthCm, PixelUV, float2(TanHalfFovX, TanHalfFovY), ProviderMode, ThermalSpan, ClassLUT, ClassLUTSampler, NumClasses);`
+  - Inputs, in this order (input names avoid engine identifiers such as `SceneDepth`):
+
+| Input | Node | Default |
+| --- | --- | --- |
+| `SceneColor` | SceneTexture, PostProcessInput0, Color output masked to RGB | |
+| `Stencil` | SceneTexture, CustomStencil, Color output masked to R | |
+| `DepthCm` | SceneTexture, SceneDepth, Color output masked to R | |
+| `PixelUV` | ScreenPosition, ViewportUV output | |
+| `TanHalfFovX` | Scalar parameter, set at runtime | `1.0` |
+| `TanHalfFovY` | Scalar parameter, set at runtime | `0.8` |
+| `ProviderMode` | Scalar parameter, set at runtime | `0` |
+| `ThermalSpan` | Scalar parameter, set at runtime | `60` |
+| `ClassLUT` | Texture Object parameter, set at runtime (sampler referenced as `ClassLUTSampler`) | any engine texture, Sampler Type Linear Color |
+| `NumClasses` | Scalar parameter, set at runtime | `0` (luminance fallback) |
+
+- Output: `R` temperature offset from ambient (K), `G` class ID, `B` range (m)
+  (`design.md` section 3.1).
+
+### 2.2 M_IRSensorStage (stage 2)
+
+- Material Domain: Surface. Shading Model: Unlit. Blend Mode: Opaque.
+- A single Custom node, output connected to Emissive Color:
+  - Output Type: CMOT Float 3.
+  - Include File Paths: `/Plugin/InfraredSensor/IRSensor.ush` (which includes
+    `IRCommon.ush`).
+  - Code: `return IRSensorStage(UV, Signal, float2(DetectorX, DetectorY), SupersampleFactor, FrameIndex, NoiseSeed, NETD, AmbientTemp, Gain, Level, ThermalSpan, PaletteIndex, OutputMode);`
+  - Inputs, in this order:
+
+| Input | Node | Default |
+| --- | --- | --- |
+| `UV` | TextureCoordinate, index 0 | |
+| `Signal` | Texture Object parameter, set at runtime (the sensor's signal target) | any engine texture, Sampler Type Linear Color |
+| `DetectorX`, `DetectorY` | Scalar parameters, set at runtime | `640`, `512` |
+| `SupersampleFactor` | Scalar parameter, set at runtime | `1` |
+| `FrameIndex` | Scalar parameter, set at runtime | `0` |
+| `NoiseSeed` | Scalar parameter, set at runtime | `0` |
+| `NETD` | Scalar parameter, set at runtime | `0.05` |
+| `AmbientTemp` | Collection Parameter, `MPC_IRWorld` / `AmbientTemp` | |
+| `Gain`, `Level` | Scalar parameters, set at runtime | `1`, `0` |
+| `ThermalSpan` | Scalar parameter, set at runtime | `60` |
+| `PaletteIndex` | Scalar parameter, set at runtime | `0` |
+| `OutputMode` | Scalar parameter, set once per instance (0 radiometric, 1 display) | `1` |
+
+- Each sensor creates two dynamic instances, one per output (`design.md` section 4).
+
+### 2.3 M_IRPostProcess (retired)
+
+The Phase 1 and 2 single-pass material (Custom node calling `IRProcess` in
+`IRPostProcess.ush`, all parameters from `MPC_IRSensor`, default blendable location). Retired
+in Phase 3 checkpoint 3 together with `Shaders/IRPostProcess.ush`; the stage 1 and stage 2
+materials above replace it.
+
+## 3. RT_IRSensor (retired)
+
+The Phases 1 and 2 shared render target (RGBA 16-bit float, Texture Group 2D Pixels),
+resized at runtime to the detector resolution. In checkpoint 3 it became the display target
+only; in checkpoint 4 it was removed, because each sensor now creates all of its targets at
+runtime (`design.md` section 2.2).
+
+## 4. Display and input assets
+
+### 4.1 WBP_IRDisplay (Widget) and M_IRDisplayUI (Material)
+
+`WBP_IRDisplay`:
+
+- Parent class: `UIRDisplayWidget` (C++, `IRDisplayWidget.h`), the display sink
+  (`design.md` section 6.3).
+- Contains an Image named exactly `SensorImage` (bound by name from C++). The widget sets its
+  brush at runtime to a dynamic instance of `M_IRDisplayUI`; the brush stored in the asset
+  does not matter.
+- Class defaults: Sensor Tag empty (shows the first sensor in the world), Filter Nearest,
+  Display Material `M_IRDisplayUI`. Sensor Tag and Filter are exposed on spawn, so a Create
+  Widget node can set them; `SetSensor` and `SetFilter` change them at runtime.
+- Added to the viewport by the demo map's Level Blueprint (Create Widget, Add to Viewport).
+  The widget asset is tracked; the demo map is local and untracked.
+
+`M_IRDisplayUI`:
+
+- Material Domain: User Interface. Blend Mode: Opaque.
+- A single Custom node, output connected to Final Color:
+  - Output Type: CMOT Float 3.
+  - Include File Paths: `/Plugin/InfraredSensor/IRDisplay.ush`.
+  - Code: `return IRDisplaySample(Display, DisplaySampler, UV, NearestFilter);`
   - Inputs:
-    - `SceneColor` (SceneTexture node, Scene Texture Id PostProcessInput0);
-    - `SceneUV` (TexCoord[0]);
-    - `Stencil` (SceneTexture node, Scene Texture Id CustomStencil);
-    - `ClassLUT` (Texture Object parameter; its sampler is referenced as
-      `ClassLUTSampler`);
-    - `NumClasses` (scalar parameter, default `0`, so the material falls back to luminance
-      when no sensor drives it);
-    - `Time`, `NETD`, `PaletteIndex`, `Gain`, `Level`, `ProviderMode`, `AmbientTemp`,
-      `ThermalSpan` (Collection Parameter nodes on `MPC_IRSensor`).
-- The Custom node output connects to Emissive Color.
-- All IR math is in `Shaders/IRPostProcess.ush`; the material is only the wiring.
 
-## 3. RT_IRSensor (Render Target)
+| Input | Node | Default |
+| --- | --- | --- |
+| `Display` | Texture Object parameter, set at runtime (the sensor's display target); Sampler Source Shared: Clamp (bilinear, clamped edges) | any engine texture |
+| `UV` | TextureCoordinate, index 0 | |
+| `NearestFilter` | Scalar parameter, set at runtime (1 nearest, 0 bilinear) | `1` |
 
-- Format: RTF RGBA16f.
-- Texture Group: 2D Pixels (unfiltered / nearest) for a raw sensor look.
-- Size: driven at runtime by `AInfraredSensor::SensorResolution` (the stored size is
-  overwritten via `ResizeTarget`).
+- It exists because stage 2 leaves the display target's alpha at 0, so an Image bound to
+  the render target directly is fully transparent. In checkpoint 3 it was a plain Texture
+  Sample of `RT_IRSensor`.
 
-## 4. WBP_IRDisplay (Widget)
+### 4.2 Input/ (Enhanced Input)
 
-- An Image whose brush displays `RT_IRSensor`.
-- Added to the viewport by the demo map's Level Blueprint. The widget asset is tracked;
-  the demo map is local and untracked.
+Default live controls (`design.md` section 7.3), used by `UIRSensorInputComponent`, which
+references them by these paths (`/InfraredSensor/Input/<name>`) and loads them at BeginPlay.
 
-## 5. Scenarios/ScenarioForest (DataTable)
+Input actions:
+
+| Asset | Value Type | Control |
+| --- | --- | --- |
+| `IA_IRZoom` | Axis1D (float) | zoom in (positive) and out (negative) |
+| `IA_IRGain` | Axis1D (float) | gain up and down |
+| `IA_IRLevel` | Axis1D (float) | level up and down |
+| `IA_IRPaletteCycle` | Digital (bool) | next palette |
+| `IA_IRProviderCycle` | Digital (bool) | next temperature provider |
+| `IA_IRNextSensor` | Digital (bool) | next sensor becomes active |
+
+`IMC_IRSensorDefault` (Input Mapping Context), mappings:
+
+| Action | Key | Modifiers | Triggers |
+| --- | --- | --- | --- |
+| `IA_IRZoom` | Mouse Wheel Axis | none | none |
+| `IA_IRZoom` | `=` (Equals) | none | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRZoom` | `-` (Hyphen) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRGain` | `]` (Right Bracket) | none | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRGain` | `[` (Left Bracket) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRLevel` | `.` (Period) | none | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRLevel` | `,` (Comma) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRPaletteCycle` | P | none | Pressed |
+| `IA_IRProviderCycle` | O | none | Pressed |
+| `IA_IRNextSensor` | N | none | Pressed |
+
+Each trigger is one step (zoom and gain ×1.1 or ÷1.1, level ±0.02); Pulse repeats the step
+every 0.1 s while a key is held. The keys avoid WASD, the mouse look axes, and the engine's
+debug keys in UE 5.5: `;` (debug camera) and F1 to F5, F9, F11, Page Up, Page Down
+(`Engine/Config/BaseInput.ini`, `DebugExecBindings`); `'` (Gameplay Debugger activation) and,
+while that debugger is open, Tab and the numeric keypad (`BaseEngine.ini`); and Ctrl+Tab and
+Ctrl+Shift with `.`, `,`, or `/`. A project whose pawn uses any of the chosen keys remaps them
+in this asset. (First authored with `'`, `;`, and Tab; changed after the first build because
+of those engine bindings.)
+
+## 5. DataTables
+
+### 5.1 Scenarios/DT_Scenario_Forest
 
 - Row struct: `FIRScenarioClassRow` (`Stencil : int32`, `ClassName : FName`,
   `DeltaTFromAmbient : float`, `Emissivity : float`). The editor row-struct picker lists it
@@ -64,45 +188,98 @@ BeginPlay. The stored asset defaults mirror these values.
   import.
 - Rows: the forest / wildland classes, stencil 0 to 6 (`design.md` section 3.2), with
   class 0 the default background, class 4 warm body, and class 5 hotspot / fire.
-- Name: as built `ScenarioForest`; renamed `DT_Scenario_Forest` in Phase 3 to follow the
-  `DT_` prefix convention.
+- Name: `ScenarioForest` in Phase 2; renamed `DT_Scenario_Forest` in Phase 3 checkpoint 4 to
+  follow the `DT_` prefix convention. `AIRThermalEnvironment` uses it by default.
 
-## 6. AInfraredSensor and project configuration
+### 5.2 Sensors/DT_SensorPresets
 
-- Per-instance references, set when the actor is placed: Post Process Material =
-  `M_IRPostProcess`, Parameter Collection = `MPC_IRSensor`, Render Target = `RT_IRSensor`,
-  Scenario Profile = `ScenarioForest`. Capture Source = Final Color (LDR). These are
-  instance properties on the placed actor.
-- The class lookup texture is created at runtime by `AInfraredSensor` from the scenario
-  profile: `N x 1`, RGBA 16-bit float (`R` delta-T, `G` emissivity, `B` and `A` reserved),
-  bound with `NumClasses` on a dynamic instance of `M_IRPostProcess`. It is not a committed
-  asset.
+- Row struct: `FIRSensorPresetRow` (`DetectorX : int32`, `DetectorY : int32`,
+  `PixelPitchUm : float`, `FrameRateHz : float`, `NETD_K : float`, `HFOVDeg : float`,
+  `Source : FString`); listed in the editor as `IRSensorPresetRow`.
+- Source of truth: the committed CSV `Plugins/InfraredSensor/Data/Sensors/SensorPresets.csv`.
+  The `.uasset` is a generated import (Import, choose the CSV, DataTable, row type
+  `IRSensorPresetRow`). Re-import after editing the CSV.
+- Rows: `Lepton35`, `BosonPlus640_50`, `ZenmuseH30T` (`design.md` section 9.1, with sources).
+- Referenced by `UIRSensorSettings::SensorPresetTable` (default
+  `/InfraredSensor/Sensors/DT_SensorPresets`), loaded on first use, so a missing table only
+  disables presets (with a warning) and never fails at startup.
+
+## 6. Sensor, environment, and project configuration
+
+Placed actors and their C++ defaults (no asset stores these; the C++ is the source of
+truth):
+
+- `AInfraredSensor` ("IR Sensor" in the Place Actors panel): root `SensorComponent`
+  (`UIRSensorComponent`) plus an editor-only arrow along the view direction (+X). All
+  sensor properties are on the component. To put a sensor on a rig, add an "IR Sensor"
+  component to it instead.
+- `UIRSensorComponent` default references: Signal Material = `M_IRSignal`, Sensor Stage
+  Material = `M_IRSensorStage`. Both are read at BeginPlay. Default parameters: the
+  `BosonPlus640_50` preset at Preview fidelity (`design.md` section 7.1).
+- `UIRSensorSettings` (Project Settings, Plugins, IR Sensor; `Config/DefaultGame.ini`):
+  render-pixel cap 12 MP, preset table `DT_SensorPresets`. Nothing is written to the ini
+  until a value is changed from its C++ default.
+- `AIRThermalEnvironment` ("IR Thermal Environment"): one per level. Default references:
+  Scenario Profile = `DT_Scenario_Forest`, World Parameters = `MPC_IRWorld`. Ambient Temp
+  default 15 °C.
+- The scene capture is created by the sensor component at BeginPlay, attached to it, and
+  configured in C++: capture source Final Color (HDR) in linear working colour space,
+  capture every frame off, capture on movement off, always persist rendering state on
+  (required for post-process materials once capture every frame is off, `design.md`
+  section 2.2). The sensor captures only when its frame index advances (`design.md` section
+  5.1).
+- Runtime targets (C++): signal target RGBA 16-bit float at detector resolution times the
+  supersample factor; radiometric target RGBA 32-bit float and display target RGBA 16-bit
+  float (bilinear) at detector resolution. All three use clamped addressing.
+- Capture configuration (C++): with `bTrimCapture` on (default) the show flags in
+  `TrimmedShowFlagNames` (`IRSensorComponent.cpp`) are off, and the capture's post-process
+  settings override exposure (manual, bias 0, physical-camera exposure off) and bloom
+  intensity (0). Detector resolution default: 640×512.
+- The class lookup texture is created at runtime by `AIRThermalEnvironment` from the
+  scenario profile: `N x 1`, RGBA 16-bit float (`R` delta-T, `G` emissivity, `B` and `A`
+  reserved), bound with `NumClasses` on each sensor's dynamic instance of `M_IRSignal`. It
+  is not a committed asset.
 - `Config/DefaultEngine.ini` sets `r.CustomDepth=3` (custom depth-stencil pass with
   stencil) under `[/Script/Engine.RendererSettings]`, required by the stencil provider.
 
-## 7. Planned asset changes
+## 7. Benchmark map
+
+`Plugins/InfraredSensor/Content/Maps/IRBenchmark` (Phase 3, checkpoint 2), built from engine
+content only, because committed maps are redistributed with the repository:
+
+- The editor's Basic level template: floor, directional light, sky atmosphere, sky light,
+  exponential height fog, and volumetric clouds. These give the untrimmed capture the
+  lighting and atmosphere cost of a typical scene.
+- A large ground plane (`/Engine/BasicShapes` plane, scaled) at stencil 0, the background
+  class.
+- A grid of 28 `/Engine/BasicShapes` meshes in 4 rows and 7 columns. Each row is one shape
+  (cubes, spheres, cylinders, cones). Each column carries one forest class, stencil 0 to 6,
+  with Render CustomDepth Pass on, so every class appears once per shape.
+- One `AInfraredSensor` facing the grid and one `AIRThermalEnvironment`, both with their
+  default references (section 6). (Re-placed in Phase 3 checkpoint 4, when the sensor
+  became a component.)
+- A Player Start facing the grid, so the beauty view renders the same scene.
+
+Authored on 2026-10-26.
+
+## 8. Planned asset changes
 
 Phase 3 (`design.md` sections 2, 3, 4, 7, 9, 10):
 
-- `M_IRPostProcess` is replaced by two materials:
-  - `M_IRSignal` (stage 1): Post Process domain, blendable location "Replacing the
-    Tonemapper", a Custom node calling `IRSignal.ush`;
-  - `M_IRSensorStage` (stage 2): drawn into the sensor's targets with
-    `DrawMaterialToRenderTarget`, a Custom node calling `IRSensor.ush`.
-- `MPC_IRSensor` is narrowed to world parameters and renamed `MPC_IRWorld`; sensor
-  parameters move to each sensor's dynamic material instances.
-- `RT_IRSensor` is removed; each sensor creates its targets at runtime, and
-  `WBP_IRDisplay` binds to a sensor's display target.
-- `Scenarios/ScenarioForest` is renamed `DT_Scenario_Forest`.
-- New: `Sensors/DT_SensorPresets` (from `Data/Sensors/SensorPresets.csv`),
-  `Input/IMC_IRSensorDefault` and its input actions (default keys recorded here when
-  authored), and `Maps/IRBenchmark`.
+- Done in checkpoint 3: `M_IRPostProcess` replaced by `M_IRSignal` and `M_IRSensorStage`
+  (section 2).
+- Done in checkpoint 4: `MPC_IRSensor` renamed `MPC_IRWorld` and narrowed (section 1);
+  `RT_IRSensor` removed (section 3); `WBP_IRDisplay` reparented to `UIRDisplayWidget` and
+  `M_IRDisplayUI` made filterable (section 4); `ScenarioForest` renamed
+  `DT_Scenario_Forest` (section 5).
+- Done in checkpoint 5A: `Sensors/DT_SensorPresets` (section 5.2).
+- Done in checkpoint 5B: `Input/IMC_IRSensorDefault` and six input actions (section 4.2).
 
 Phase 6: `MF_IRAuthoredThermal` (material-authored provider, `design.md` section 3.3).
 
 Each asset's configuration is recorded in this document when it lands.
 
-## 8. Validation tests (the irreducibly-visual guard)
+## 9. Validation tests (the irreducibly-visual guard)
 
 Because these assets are binary, they are guarded by load-and-assert automation tests that
 need the editor. The tests are implemented in Phase 4 against the refactored assets and run
@@ -110,14 +287,20 @@ in the engine-backed `pre-push` gate (`ci-plan.md` section 2):
 
 - `MPC_IRWorld`: loads; exposes exactly the world scalar names.
 - `M_IRSignal`: loads; Material Domain is Post Process; blendable location is Replacing the
-  Tonemapper; references `MPC_IRWorld`; compiles without error.
-- `M_IRSensorStage`: loads; compiles without error.
+  Tonemapper; exposes the scalar and texture parameters of section 2.1; compiles without
+  error.
+- `M_IRSensorStage`: loads; Material Domain is Surface and shading model Unlit; exposes the
+  parameters of section 2.2; references `MPC_IRWorld`; compiles without error.
 - `DT_Scenario_Forest`: loads; row struct is `FIRScenarioClassRow`; rows equal
   `ScenarioForest.csv`.
 - `DT_SensorPresets`: loads; row struct is `FIRSensorPresetRow`; rows equal
   `SensorPresets.csv`.
-- `WBP_IRDisplay`: loads; contains an Image.
-- Input assets: load; the mapping context maps every documented action.
+- `WBP_IRDisplay`: loads; parent class is `UIRDisplayWidget`; contains an Image named
+  `SensorImage`.
+- `M_IRDisplayUI`: loads; Material Domain is User Interface; exposes `Display` and
+  `NearestFilter`; compiles without error.
+- Input assets: the six actions load with the value types of section 4.2;
+  `IMC_IRSensorDefault` maps every one of them.
 
 The functional tests (`design.md` section 14) use committed plugin maps, separate from the
 untracked demo map.

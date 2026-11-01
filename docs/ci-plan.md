@@ -59,7 +59,7 @@ Because `core.hooksPath` bypasses the stock hooks `git lfs install` writes into
   the unit tests, and (3) runs the load-and-assert asset tests that confirm the binary
   assets are consistent with their committed text values (Material Parameter Collection
   names, material domain, blendable location and references, and each scenario and
-  sensor-preset DataTable against its source CSV; see `asset-reference.md` section 8). It catches build breaks and binary/text drift before a push
+  sensor-preset DataTable against its source CSV; see `asset-reference.md` section 9). It catches build breaks and binary/text drift before a push
   reaches a pull request, and is the interim engine-backed gate until a self-hosted runner
   exists. The compile step also enforces Unreal naming prefixes on reflected types via
   the Unreal Header Tool. The engine is located from the project's engine association,

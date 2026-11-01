@@ -1,0 +1,26 @@
+// IRDisplay.ush
+// Display widget sampling (FR-25), used by M_IRDisplayUI. Upscales the detector image with
+// nearest or bilinear filtering. Mirrors FIRDisplay::NearestSampleUV in IRMath.h.
+
+#pragma once
+
+// UV of the centre of the detector that contains UV. Mirrors FIRDisplay::NearestSampleUV.
+float2 IR_NearestSampleUV(float2 UV, float2 Size)
+{
+	float2 Detector = min(floor(UV * Size), Size - 1.0f);
+	return (Detector + 0.5f) / Size;
+}
+
+// Returns the display colour at UV.
+//   Display, DisplaySampler : the sensor's display target (bilinear sampler)
+//   UV                      : widget UV, [0, 1] on each axis
+//   NearestFilter           : 1 nearest (sharp detectors), 0 bilinear
+float3 IRDisplaySample(Texture2D Display, SamplerState DisplaySampler, float2 UV, float NearestFilter)
+{
+	uint Width;
+	uint Height;
+	Display.GetDimensions(Width, Height);
+	float2 Size = max(float2(Width, Height), 1.0f);
+	float2 SampleUV = (NearestFilter >= 0.5f) ? IR_NearestSampleUV(UV, Size) : UV;
+	return Display.SampleLevel(DisplaySampler, SampleUV, 0).rgb;
+}

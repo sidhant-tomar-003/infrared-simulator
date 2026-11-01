@@ -53,3 +53,25 @@ image sequences.
 
 Run render mode and the disk sink outside the editor, which needs settings and encoder
 discovery that do not depend on editor-only configuration.
+
+## Scene-texture extent exclusion
+
+Set `bExcludeFromSceneTextureExtents` on sensor captures once the minimum supported engine
+version includes it, so a capture larger than the beauty view does not enlarge the shared
+scene textures (`design.md` section 2.2). UE 5.5 does not have the property.
+
+## Untrimmed capture cost since checkpoint 2
+
+Between the checkpoint 2 baseline and the Phase 3 sign-off the untrimmed capture became 0.7
+to 4.7 ms more expensive, while the trimmed capture moved by at most 0.7 ms (`design.md`
+section 10.1). Candidate causes are the persistent view state, the HDR capture source, and
+the default field of view changing from 90° to 50°. Separating them takes three benchmark
+runs, each with one change reverted. It matters only for untrimmed captures, which the
+sensor does not use.
+
+## Video memory including scene textures
+
+The benchmark's `texture_mb` comes from the RHI texture statistics, which leave out the
+transient scene textures the renderer allocates per frame, so it measures only the sensor's
+own targets. A complete figure for NFR-3 needs a measurement that includes them, for example
+the RHI memory dump commands or the GPU vendor's tools, at the largest preset combination.

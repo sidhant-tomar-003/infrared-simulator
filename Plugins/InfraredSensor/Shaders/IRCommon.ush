@@ -1,0 +1,44 @@
+// IRCommon.ush
+// Shared shader helpers. Each function mirrors the C++ in Source/InfraredSensor/Public/IRMath.h
+// exactly, so the CPU unit tests describe the GPU results (docs/design.md section 4.3).
+
+#pragma once
+
+// One PCG step (RXS-M-XS). Mirrors FIRNoise::Pcg.
+uint IR_Pcg(uint Value)
+{
+	uint State = Value * 747796405u + 2891336453u;
+	uint Word = ((State >> ((State >> 28u) + 4u)) ^ State) * 277803737u;
+	return (Word >> 22u) ^ Word;
+}
+
+// Hash of detector position, frame index, and seed. Frame and seed arrive as floats, exact
+// below 2^24, so both are reduced modulo 2^24. Mirrors FIRNoise::Hash4.
+uint IR_Hash4(uint X, uint Y, uint Frame, uint Seed)
+{
+	const uint Mask24 = (1u << 24) - 1u;
+	return IR_Pcg(X + IR_Pcg(Y + IR_Pcg((Frame & Mask24) + IR_Pcg(Seed & Mask24))));
+}
+
+// Hash to [0, 1) from its top 24 bits. Mirrors FIRNoise::ToUnit.
+float IR_ToUnit(uint Hash)
+{
+	return float(Hash >> 8u) * (1.0f / 16777216.0f);
+}
+
+// Box-Muller: two uniform hashes to two standard normal values. Mirrors FIRNoise::GaussianPair.
+float2 IR_GaussianPair(uint HashA, uint HashB)
+{
+	float U1 = 1.0f - IR_ToUnit(HashA);
+	float U2 = IR_ToUnit(HashB);
+	float Radius = sqrt(-2.0f * log(U1));
+	float Angle = 6.28318530717958647692f * U2;
+	return float2(Radius * cos(Angle), Radius * sin(Angle));
+}
+
+// Standard normal value for one detector on one frame. Mirrors FIRNoise::DetectorGaussian.
+float IR_DetectorGaussian(uint X, uint Y, uint Frame, uint Seed)
+{
+	uint HashA = IR_Hash4(X, Y, Frame, Seed);
+	return IR_GaussianPair(HashA, IR_Pcg(HashA)).x;
+}
