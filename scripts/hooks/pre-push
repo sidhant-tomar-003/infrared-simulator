@@ -2,24 +2,21 @@
 #
 # pre-push: the local gate before commits leave the machine.
 #
-# Engine-free checks (run now, full tree):
-#   - clang-format on every tracked C/C++ file
-#   - Git LFS integrity on the committed tree
+#   1. Engine-free checks, full tree: clang-format on every tracked C/C++ file, and Git LFS
+#      integrity on the committed tree.
+#   2. Engine-backed gate (scripts/ci/engine_gate.sh pre-push): when the pushed commits
+#      change engine-relevant files, compile the editor target and run the automation
+#      tests with the locally installed engine. Documentation-only pushes skip it.
+#   3. Git LFS upload delegation (this replaces the stock .git/hooks/pre-push that
+#      `git lfs install` wrote, which core.hooksPath bypasses).
 #
-# Then delegate to Git LFS so pushed objects upload (this replaces the stock
-# .git/hooks/pre-push that `git lfs install` wrote, which core.hooksPath bypasses).
-#
-# PHASE 4 SEAM (engine-backed; intentionally NOT implemented here):
-#   After the pipeline refactor (Phase 3), the engine-backed gate is
-#   appended at the marker below. Using the locally installed UE 5.5 it will:
-#     1. compile the editor target (Build.bat InfraredSimulatorEditor Win64 Development),
-#     2. run the unit tests (Automation RunTests InfraredSensor),
-#     3. run the load-and-assert asset-consistency tests.
-#   The compile step also enforces Unreal naming prefixes on reflected types via UHT.
-#   See docs/ci-plan.md section 2 and docs/standards.md. Do not add engine steps before Phase 4.
+# Git passes the pushed refs on stdin, which can be read only once; they are captured here
+# and handed to both the engine gate and Git LFS. Bypass: git push --no-verify.
+# See docs/standards.md ("Local git hooks", "Engine-backed gate").
 set -euo pipefail
 
 repo="$(git rev-parse --show-toplevel)"
+refs="$(cat)"
 
 echo "[pre-push] clang-format (all tracked C/C++)"
 "$repo/scripts/ci/clang_format_check.sh" --all
@@ -27,17 +24,16 @@ echo "[pre-push] clang-format (all tracked C/C++)"
 echo "[pre-push] LFS integrity (committed tree)"
 "$repo/scripts/ci/check_lfs_integrity.sh"
 
-# ----------------------------------------------------------------------------------
-# PHASE 4 ENGINE-BACKED GATE GOES HERE (compile + unit tests + load-and-assert tests).
-# ----------------------------------------------------------------------------------
+echo "[pre-push] engine-backed gate"
+printf '%s\n' "$refs" | bash "$repo/scripts/ci/engine_gate.sh" pre-push
 
 # Delegate to Git LFS to upload the pointed-to objects. If git-lfs is absent the step is
 # skipped with a notice, so a machine without LFS is not blocked from pushing.
 if command -v git-lfs >/dev/null 2>&1; then
   echo "[pre-push] git lfs pre-push"
-  git lfs pre-push "$@"
+  printf '%s\n' "$refs" | git lfs pre-push "$@"
 else
   echo "[pre-push] WARNING: git-lfs not found; skipping LFS upload delegation." >&2
 fi
 
-echo "[pre-push] OK (engine-free checks only; engine gate lands in Phase 4)"
+echo "[pre-push] OK"

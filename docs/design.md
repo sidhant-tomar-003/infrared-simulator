@@ -700,6 +700,10 @@ committed machine path:
    `HKEY_CURRENT_USER\SOFTWARE\Epic Games\Unreal Engine\Builds`.
 3. If neither resolves, the gate fails with instructions to set `UE_ROOT`.
 
+Built (Phase 4, checkpoint 1) for Windows. On Linux and macOS the gate requires `UE_ROOT`
+(and uses the platform's `Build.sh` and editor binary); discovery through Epic's
+`Install.ini` there is a later addition.
+
 `clang-format` is found on `PATH` or through the `CLANG_FORMAT` variable, as already
 documented in `standards.md`. Environment variables serve only as optional overrides; no
 repository-level environment file is used.

@@ -30,7 +30,7 @@ lfs-free checkout, so no LFS objects are downloaded and no LFS bandwidth is cons
   indentation is not declared, since clang-format is the authoritative C++ formatter.
   Unreal type-prefix naming is a semantic convention that no engine-free tool
   verifies; it is documented in `standards.md` and enforced by the Unreal Header Tool
-  (reflected types, at build time in the Phase 4 pre-push gate) and by review.
+  (reflected types, at build time in the engine-backed pre-push gate) and by review.
 - **Git LFS integrity**: every `*.uasset` / `*.umap` is an LFS pointer rather than a raw
   binary, no blob over 5 MiB is committed outside LFS, and the `.gitattributes` patterns
   are present. Script: `scripts/ci/check_lfs_integrity.sh` (plain git plumbing; no git-lfs
@@ -52,9 +52,12 @@ Because `core.hooksPath` bypasses the stock hooks `git lfs install` writes into
 - **`pre-commit`**: `clang-format` on staged C/C++ and the LFS guard on the staged index.
   Blocks malformed commits before they are created.
 - **`pre-push`**: runs the engine-free checks over the full tree (`clang-format` on all
-  tracked C/C++, full LFS integrity), then delegates to `git lfs pre-push`. The
-  engine-backed gate below is appended at the marked seam in Phase 4.
-- **`pre-push` (Phase 4, engine-backed)**: the main local gate. Using the locally
+  tracked C/C++, full LFS integrity), then the engine-backed gate below, then delegates to
+  `git lfs pre-push`.
+- **`pre-push` (Phase 4, engine-backed; `scripts/ci/engine_gate.sh`)**: the main local
+  gate, run when the pushed commits change engine-relevant files (documentation-only pushes
+  skip it), and refusing when the working tree differs from what is pushed
+  (`standards.md`, "Engine-backed gate"). Using the locally
   installed engine it (1) compiles the editor target (the build must succeed), (2) runs
   the unit tests, and (3) runs the load-and-assert asset tests that confirm the binary
   assets are consistent with their committed text values (Material Parameter Collection
@@ -137,3 +140,10 @@ required set once a self-hosted runner exists.
   `EngineAssociation` in the `.uproject` through the engine's registry entries, with an
   exported `UE_ROOT` as an optional override; no `.env` file is used. Rationale: no
   machine-specific value is committed or required in a repository file.
+- **2026-11-01** The engine-backed gate runs only when the pushed commits change
+  engine-relevant files; documentation-only pushes run the engine-free checks only. It
+  refuses when engine-relevant paths have uncommitted or untracked changes, or when the
+  pushed commit is not the one checked out, because it builds the working tree. Building a
+  clean checkout of the pushed commit was rejected as too slow (full rebuild and LFS
+  download per push). The GPU functional tests run in the gate within a budget of about 5
+  minutes per warm run (`phase-4-plan.md`).

@@ -20,7 +20,7 @@ One or two sentences on what this change does and the motivation.
 - [ ] Load-and-assert asset tests pass (binary assets consistent with committed text).
 - [ ] Not applicable (docs-only or config-only change).
 
-<!-- Remove boxes that do not apply. Until the Phase 4 engine-backed pre-push gate exists, the build and tests are run manually before committing. -->
+<!-- Remove boxes that do not apply. The engine-backed pre-push gate (scripts/ci/engine_gate.sh) builds and tests when the pushed commits change engine-relevant files; tick the boxes it covered. -->
 
 ## Notes
 
