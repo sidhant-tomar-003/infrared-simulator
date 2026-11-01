@@ -25,7 +25,7 @@ float IR_DisplayValue(float DeltaT, float ThermalSpan, float Gain, float Level, 
 //   FrameIndex        : sensor frame index modulo 2^24 (exact as float)
 //   NoiseSeed         : this sensor's seed, below 2^24
 //   NETD              : noise standard deviation in kelvin
-//   AmbientTempC      : ambient temperature in degrees Celsius (MPC_IRSensor)
+//   AmbientTempC      : ambient temperature in degrees Celsius (MPC_IRWorld)
 //   Gain, Level, ThermalSpan, PaletteIndex : display mapping, see IR_DisplayValue
 //   OutputMode        : 0 radiometric, 1 display
 float3 IRSensorStage(float2 UV, Texture2D Signal, float2 DetectorSize, float SupersampleFactor, float FrameIndex, float NoiseSeed, float NETD, float AmbientTempC, float Gain, float Level, float ThermalSpan, float PaletteIndex, float OutputMode)

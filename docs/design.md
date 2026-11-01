@@ -182,7 +182,7 @@ emissivity and atmosphere, section 3.6), scaled to stay within the same precisio
 
 ### 3.2 Stencil-class provider (default)
 
-Status: Built (Phase 2) in the single-pass material; moved into stage 1 in Phase 3.
+Status: Built (Phase 2); in stage 1 since Phase 3.
 
 - Surfaces are tagged with a Custom Stencil integer class (Render CustomDepth Pass on, plus
   CustomDepth Stencil Value). Tagging is per primitive component, so one mesh has one
@@ -669,8 +669,8 @@ call the API directly.
 
 ## 8. Configuration
 
-Status: Planned (shared settings Phase 3, recording and local settings Phase 5, engine
-discovery Phase 4).
+Status: shared settings built (Phase 3); engine discovery Phase 4; recording and local
+settings Phase 5.
 
 ### 8.1 Plugin settings
 
@@ -743,8 +743,9 @@ under about 2 ms even with every Phase 8 effect. Capture cost grows with effecti
 pixels (detector pixels times `k^2`) plus a fixed per-view cost, and depends heavily on the
 show flags.
 
-Provisional estimates for the reference hardware, made before any measurement. The measured
-baseline below supersedes them for the light benchmark scene.
+Provisional estimates for the reference hardware, made before any measurement. The
+measurements below supersede them for the light benchmark scene; the dense-forest column
+stays an estimate until the Phase 9 forest variant is measured.
 They scale from published UE5 results for the RTX 4060 Laptop GPU at 1080p native (62, 48,
 27, and 19 fps across low to cinematic presets in a dense UE5 title), with the beauty view
 of the current light test scene at about 12 ms:
@@ -758,6 +759,70 @@ of the current light test scene at about 12 ms:
 
 Recording with the beauty view disabled removes the beauty-view cost; the H30T at Standard
 fidelity is then estimated at about 25 ms per frame in a dense forest.
+
+#### Phase 3 sign-off measurements (2026-11-01)
+
+Runs `IRBenchmark_20261101-221120` (preset sweep) and `IRBenchmark_20261101-221226`
+(resolution sweep): benchmark map `IRBenchmark`, standalone game at 1920×1080, D3D12,
+UE 5.5.4, reference hardware (7956 MB dedicated video memory reported) in
+maximum-performance power mode, 60 warm-up and 300 measured frames per configuration, the
+full Phase 3 pipeline (stages 1 and 2, trimmed capture, environment). The sensor captures on
+every frame (section 10.3), so these are worst cases for live use. GPU time covers the whole
+frame, beauty view included.
+
+Preset sweep (trimmed):
+
+| Preset | Fidelity | `k` (effective) | Render pixels | GPU median | GPU p95 | Frame median | Texture memory over the smallest |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Lepton35 (160×120) | Preview | 1 | 0.02 MP | 8.76 ms | 11.67 ms | 10.15 ms (99 fps) | 0 MB |
+| Lepton35 | Standard | 2 | 0.08 MP | 9.35 ms | 12.80 ms | 10.73 ms | 0 MB |
+| Lepton35 | Reference | 4 | 0.31 MP | 8.81 ms | 11.69 ms | 10.18 ms | 2 MB |
+| BosonPlus640_50 (640×512) | Preview | 1 | 0.33 MP | 8.84 ms | 11.72 ms | 10.16 ms (98 fps) | 9 MB |
+| BosonPlus640_50 | Standard | 2 | 1.31 MP | 8.93 ms | 11.82 ms | 10.15 ms | 17 MB |
+| BosonPlus640_50 | Reference | 4 | 5.24 MP | 9.59 ms | 12.47 ms | 10.71 ms | 47 MB |
+| ZenmuseH30T (1280×1024) | Preview | 1 | 1.31 MP | 9.04 ms | 11.96 ms | 10.23 ms | 39 MB |
+| ZenmuseH30T | Standard | 2 | 5.24 MP | 9.56 ms | 12.50 ms | 10.70 ms (93 fps) | 69 MB |
+| ZenmuseH30T | Reference | 3 (cap) | 11.80 MP | 11.08 ms | 14.03 ms | 12.19 ms (82 fps) | 119 MB |
+
+Resolution sweep at `k = 1`, against the checkpoint 2 baseline below:
+
+| Detector | GPU median, untrimmed | GPU median, trimmed | Trim saving | Change since baseline (untrimmed / trimmed) |
+| --- | --- | --- | --- | --- |
+| 640×512 | 10.83 ms | 8.82 ms | 2.01 ms | +0.71 / +0.11 ms |
+| 1280×1024 | 12.86 ms | 8.98 ms | 3.88 ms | +1.89 / +0.12 ms |
+| 2560×2048 | 20.54 ms | 10.18 ms | 10.36 ms | +4.68 / +0.67 ms |
+
+Findings:
+
+- **Capture cost.** Trimmed, the capture and both stages cost about 0.18 to 0.29 ms per
+  render megapixel (linear fits over the two sweeps); the most expensive combination, the
+  H30T at Reference (`k = 3` after the cap), adds 2.3 ms of GPU time over the cheapest.
+  Untrimmed costs about 2.0 ms per render megapixel.
+- **Change since the baseline.** The trimmed capture moved by at most 0.7 ms, which includes
+  stage 2. The untrimmed capture became 0.7 to 4.7 ms more expensive. Candidate causes, not
+  separated: the persistent view state required since checkpoint 3 (section 2.2), the HDR
+  capture source, and the default field of view changing from 90° to 50° (a different
+  view of the map). Only the trimmed capture is used by the sensor; the question is in
+  `backlog.md`.
+- **Texture memory.** The RHI statistic grows by 32.5 MB per megapixel in the resolution
+  sweep and 9.9 MB per render megapixel in the preset sweep. That matches the sensor's own
+  targets exactly (8 + 16 + 8 bytes per detector pixel for the signal, radiometric, and
+  display targets at `k = 1`; only the 8-byte signal target scales with `k`), so the
+  statistic does not include the transient scene textures the renderer allocates per
+  frame. The figures are a lower bound: the sensor's persistent targets peak at 119 MB over
+  the smallest configuration, at 1.8 GB of 7.96 GB in total. A measurement that includes the
+  scene textures is in `backlog.md`.
+
+NFR-3, checked against these runs:
+
+| Requirement | Measured | Result |
+| --- | --- | --- |
+| Live: Boson+ 640 at Preview with a 1080p beauty view, 20 fps or more (target 30) | 98 fps (frame median 10.16 ms), capturing every frame | Met |
+| Recording: H30T at Standard, 5 frames per second or more | 93 fps with the beauty view still rendering (frame median 10.70 ms); recording disables it in Phase 5 | Met |
+| The capture renders only what the signal requires | Trimmed show flags, fixed exposure, no bloom (section 2.2); trim saves 2.0 to 10.4 ms | Met |
+| Video memory within 8 GB for every preset combination; the cap lowers `k` where needed | The cap lowers the H30T at Reference to `k = 3` (11.80 MP); persistent targets at most 119 MB, the process 1.8 GB; transient scene textures not measured (lower bound) | Met, with the stated limit |
+
+All figures are for the light benchmark scene. Dense scenes are measured in Phase 9.
 
 #### Measured baseline (2026-10-26)
 
@@ -774,7 +839,8 @@ beauty view and the sensor capture.
 | 1280×1024 | 1.31 MP | 10.96 ms | 8.86 ms | 2.10 ms | 9.98 ms |
 | 2560×2048 | 5.24 MP | 15.86 ms | 9.51 ms | 6.35 ms | 10.53 ms |
 
-A linear fit over the three resolutions gives a marginal capture cost of about 1.17 ms per
+Checkpoint 2, before the two-stage pipeline. A linear fit over the three resolutions gives a
+marginal capture cost of about 1.17 ms per
 render megapixel untrimmed and 0.16 ms trimmed. The trimmed capture saves 1.4 ms at 640×512
 and 6.4 ms at 2560×2048, the stand-in for 1280×1024 at `k = 2`. In this light scene the
 estimates above overstate capture cost several times over; they remain the reference for
@@ -793,38 +859,49 @@ NFR-3 live floor of 20 fps by a wide margin.
 
 ### 10.3 Benchmark mode
 
-Status: resolution sweep built (Phase 3, checkpoint 2); preset sweep and video memory
-planned (checkpoint 6).
+Status: Built (Phase 3: resolution sweep in checkpoint 2, preset sweep and texture memory in
+checkpoint 6).
 
-`UIRBenchmarkSubsystem` runs a sweep during play, started from the console:
-`IR.Benchmark [MeasuredFrames=300] [WarmupFrames=60]`. It acts on the first
-`UIRSensorComponent` in the world:
+`UIRBenchmarkSubsystem` runs a sweep during play, started from the console. It acts on the
+first `UIRSensorComponent` in the world:
 
-- Configurations: detector resolutions 640×512, 1280×1024, and 2560×2048 (standing in for
-  1280×1024 at `k = 2` until the supersampled pipeline exists), each with the capture
-  untrimmed and trimmed.
+- `IR.Benchmark [MeasuredFrames=300] [WarmupFrames=60]`, the resolution sweep: detector
+  resolutions 640×512, 1280×1024, and 2560×2048 at `k = 1`, each with the capture untrimmed
+  and trimmed. Kept as in the checkpoint 2 baseline so runs stay comparable; 2560×2048 has
+  the render pixels of 1280×1024 at `k = 2`.
+- `IR.Benchmark Presets [MeasuredFrames=300] [WarmupFrames=60]`, the preset sweep: every row
+  of the sensor preset table at Preview, Standard, and Reference fidelity, trimmed. The
+  requested and effective `k` are both recorded, so the render-pixel cap is visible (the H30T
+  at Reference renders at `k = 3`).
 - Per configuration: the warm-up frames are discarded (they also absorb the latency of GPU
   timing), then the measured frames are recorded while the sensor turns through one full
   yaw revolution, stepped per frame so every configuration renders the same views.
+- The sensor renders a frame on every engine tick during a run
+  (`UIRSensorComponent::SetRenderEveryTick`), so each measured frame includes one capture.
+  This is the worst case: at its own frame rate a sensor captures at most that often, so a
+  configuration that meets a target here meets it in live use.
 - Frame-rate limits (`t.MaxFPS`, `r.VSync`) are lifted during the run and restored after it,
-  together with the sensor's resolution, trim, and world rotation. GPU time is unaffected by frame
-  caps; frame time is not.
-- The sensor renders a frame on every engine tick during the run
-  (`UIRSensorComponent::SetRenderEveryTick`), so each measured frame includes one capture, as
-  in the checkpoint 2 baseline. Without it, the frame-rate gating of section 5.1 leaves most
-  measured frames without a capture. The preset sweep (checkpoint 6) also measures at the
-  sensor's own rate.
-- Output in `Saved/IRBenchmarks/`: `IRBenchmark_<time>_frames.csv` (one row per measured
-  frame: `config`, `detector_x`, `detector_y`, `trimmed`, `frame`, `frame_ms`, `game_ms`,
-  `render_ms`, `gpu_ms`), `_summary.csv` (per configuration: medians of each time and the
-  95th-percentile GPU time), and `_info.txt` (engine version, RHI, map, viewport size, frame
-  counts). The power mode is recorded by hand.
+  together with the sensor's preset, resolution, `k`, frame rate, NETD, BaseFOV, trim, and
+  world rotation. GPU time is unaffected by frame caps; frame time is not.
+- Output in `Saved/IRBenchmarks/`:
+  - `IRBenchmark_<time>_frames.csv`, one row per measured frame: `config`, `preset`,
+    `k_effective`, `detector_x`, `detector_y`, `trimmed`, `frame`, `frame_ms`, `game_ms`,
+    `render_ms`, `gpu_ms`;
+  - `_summary.csv`, one row per configuration: `config`, `preset`, `fidelity`, `k_requested`,
+    `k_effective`, `detector_x`, `detector_y`, `render_mp`, `trimmed`, `frames`, the medians
+    of each time, the 95th-percentile GPU time, and `texture_mb`;
+  - `_info.txt`: mode, engine version, RHI, map, viewport size, frame counts, render-pixel
+    cap, and the adapter's dedicated video memory. The power mode is recorded by hand.
+- `texture_mb` is the texture memory the RHI reports at the end of the configuration
+  (`RHIGetTextureMemoryStats`, streaming plus non-streaming, render targets included). It
+  covers every texture in the process, so the differences between configurations, not the
+  absolute value, show what a sensor's targets and the enlarged scene textures cost.
 
 Runs use the committed benchmark map (`Plugins/InfraredSensor/Content/Maps/IRBenchmark`,
 engine content only; a dense forest variant follows in Phase 9), in a standalone game at
-1920×1080, with the laptop on mains power. GPU time is the cost measure; it covers the
-whole frame, so the difference between the untrimmed and trimmed rows is the capture
-saving. Measured medians replace the estimates in section 10.1.
+1920×1080, with the laptop on mains power in its maximum-performance mode. GPU time is the
+cost measure; it covers the whole frame, so the difference between the untrimmed and trimmed
+rows is the capture saving. Measured medians replace the estimates in section 10.1.
 
 ## 11. Resolution- and range-agnostic strategy
 
@@ -866,7 +943,6 @@ Plugins/InfraredSensor/
 
 Planned:
 
-- `Data/Sensors/SensorPresets.csv` (Phase 3).
 - Source: `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorLocalSettings`
   (Phase 5).
 - Content: `MF_IRAuthoredThermal` (Phase 6).
@@ -1038,3 +1114,6 @@ automation tests (NFR-8).
   keypad); level moved to `.` and `,` and next sensor to N after the first build. Held keys
   repeat through a Pulse trigger, so one handler serves wheel notches and key presses alike
   (one step per trigger).
+- **2026-11-01** Phase 3 signed off against the measured figures in section 10.1: NFR-3 met
+  in the light benchmark scene. Texture memory is reported as a lower bound, because the
+  RHI statistic leaves out per-frame scene textures.

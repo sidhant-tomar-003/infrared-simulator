@@ -325,7 +325,7 @@ Stencil-class provider, the forest scenario profile as a CSV-backed DataTable, t
 lookup texture, and its unit tests. Closed early on 2026-10-20; the remaining providers and
 the verification gate moved to Phases 4 and 6.
 
-### Phase 3: Pipeline refactor and runtime control
+### Phase 3: Pipeline refactor and runtime control (complete)
 
 - Capture configuration: trimmed show flags, fixed exposure, per-sensor runtime render
   targets.

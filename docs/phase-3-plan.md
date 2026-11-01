@@ -191,5 +191,26 @@ restrict redistribution.
 | 2. Capture configuration and baseline benchmark | Done |
 | 3. Two-stage pipeline and simulation clock | Done |
 | 4. Sensor component, environment, and multiple sensors | Done |
-| 5. Runtime control, presets, and input | 5A done; 5B implemented, awaiting build and verification |
-| 6. Preset benchmark and Phase 3 sign-off | Planned |
+| 5. Runtime control, presets, and input | Done |
+| 6. Preset benchmark and Phase 3 sign-off | Done (2026-11-01) |
+
+## 6. Phase 3 sign-off (2026-11-01)
+
+Acceptance criteria from `requirements.md` section 4.3, each with its evidence:
+
+| Criterion | Evidence | Result |
+| --- | --- | --- |
+| Two sensors with different palettes, NETD, and detector formats render at the same time, each to its own target | Checkpoint 4: SensorA (640×512, white-hot) and SensorB (320×256, black-hot, NETD 1.0) side by side in `L_InfraredTest`; clearing the scenario profile switched both | Met |
+| At `k = 1` the stencil reading matches Phase 2; increasing `k` reduces aliasing without changing a uniform surface's mean | Checkpoint 3: `k = 1` matched the checkpoint 2 image in both palettes; `k = 2` smoothed edges with flat surfaces unchanged, by eye | Met by inspection; the numeric mean check is a Phase 4 functional test (it needs a read-back) |
+| Temporal noise is identical for an identical frame index and seed, and its statistics hold at 1280×1024 after one hour | Unit tests `Noise.PcgReference`, `Noise.Determinism`, `Noise.Gaussian`, `Noise.HighCoordinateResolution` on the C++ that `IRCommon.ush` mirrors; checkpoint 3: grain frozen while paused, changing every sensor frame | Met; GPU-side identity is the Phase 4 determinism functional test |
+| Each sensor captures only when its frame index advances | Unit test `Clock.FrameIndex`; checkpoint 3: at 1 Hz the image stepped once a second and held between | Met |
+| All sensor parameters change at runtime through the API and the default bindings; out-of-range values are clamped | Unit test `Params.Setters`; checkpoint 5A: Blueprint calls (zoom clamped to 10, preset applied, palette toggled, `OnSettingsChanged` once per change); checkpoint 5B: default keys for zoom, gain, level, palette, provider, and active sensor | Met; parameters outside the FR-29 live set (resolution, `k`, frame rate, NETD, seed, BaseFOV, trim) are API and preset only, and the gain-control toggle arrives with gain control in Phase 8 |
+| The benchmark writes its CSV, and measured figures replace the provisional ones | Runs `IRBenchmark_20261101-221120` and `-221226`; `design.md` section 10.1 | Met; NFR-3 met in the light benchmark scene (`design.md` section 10.1) |
+
+Carried forward:
+
+- Phase 4 functional tests: signal precision ramp, mean under `k`, GPU determinism.
+- Phase 5: Sequencer write-through for every animatable property; recording with the beauty
+  view disabled.
+- `backlog.md`: the untrimmed capture cost change, and video memory including scene
+  textures.
