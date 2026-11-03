@@ -1,4 +1,5 @@
 #include "IRDisplayWidget.h"
+#include "IRContent.h"
 #include "IRSensorComponent.h"
 #include "InfraredSensorModule.h"
 
@@ -14,7 +15,7 @@
 UIRDisplayWidget::UIRDisplayWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultDisplayMaterial(TEXT("/InfraredSensor/M_IRDisplayUI.M_IRDisplayUI"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultDisplayMaterial(FIRAssetPaths::DisplayMaterial);
 	DisplayMaterial = DefaultDisplayMaterial.Object;
 }
 
@@ -112,7 +113,7 @@ void UIRDisplayWidget::ApplyFilter()
 {
 	if (DisplayMID)
 	{
-		DisplayMID->SetScalarParameterValue(TEXT("NearestFilter"), Filter == EIRDisplayFilter::Nearest ? 1.0f : 0.0f);
+		DisplayMID->SetScalarParameterValue(FIRMaterialParams::NearestFilter, Filter == EIRDisplayFilter::Nearest ? 1.0f : 0.0f);
 	}
 }
 
@@ -125,10 +126,10 @@ void UIRDisplayWidget::BindTexture(UTexture* Texture)
 	}
 
 	UTexture* Current = nullptr;
-	DisplayMID->GetTextureParameterValue(FHashedMaterialParameterInfo(FName(TEXT("Display"))), Current);
+	DisplayMID->GetTextureParameterValue(FHashedMaterialParameterInfo(FName(FIRMaterialParams::Display)), Current);
 	if (Texture && Texture != Current)
 	{
-		DisplayMID->SetTextureParameterValue(TEXT("Display"), Texture);
+		DisplayMID->SetTextureParameterValue(FIRMaterialParams::Display, Texture);
 	}
 	SensorImage->SetVisibility(Sensor.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
 }

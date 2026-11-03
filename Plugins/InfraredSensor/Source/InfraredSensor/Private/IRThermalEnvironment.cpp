@@ -1,6 +1,7 @@
 #include "IRThermalEnvironment.h"
 #include "InfraredScenarioTypes.h"
 #include "InfraredSensorModule.h"
+#include "IRContent.h"
 #include "IRMath.h"
 
 #include "Components/SceneComponent.h"
@@ -23,8 +24,8 @@ AIRThermalEnvironment::AIRThermalEnvironment()
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 
 	// Plugin defaults, so a newly placed environment works without setup.
-	static ConstructorHelpers::FObjectFinder<UDataTable> DefaultProfile(TEXT("/InfraredSensor/Scenarios/DT_Scenario_Forest.DT_Scenario_Forest"));
-	static ConstructorHelpers::FObjectFinder<UMaterialParameterCollection> DefaultWorldParameters(TEXT("/InfraredSensor/MPC_IRWorld.MPC_IRWorld"));
+	static ConstructorHelpers::FObjectFinder<UDataTable> DefaultProfile(FIRAssetPaths::ForestScenario);
+	static ConstructorHelpers::FObjectFinder<UMaterialParameterCollection> DefaultWorldParameters(FIRAssetPaths::WorldParameters);
 	ScenarioProfile = DefaultProfile.Object;
 	WorldParameters = DefaultWorldParameters.Object;
 }
@@ -93,7 +94,7 @@ void AIRThermalEnvironment::UpdateWorldParameters()
 {
 	if (WorldParameters)
 	{
-		UKismetMaterialLibrary::SetScalarParameterValue(this, WorldParameters, TEXT("AmbientTemp"), GetAmbientTemp());
+		UKismetMaterialLibrary::SetScalarParameterValue(this, WorldParameters, FIRMaterialParams::AmbientTemp, GetAmbientTemp());
 	}
 }
 

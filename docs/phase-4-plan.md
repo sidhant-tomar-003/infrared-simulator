@@ -131,6 +131,16 @@ uncommitted-change guards stop the gate with their messages; gate duration recor
   `asset-reference.md` sections 1 to 6. DataTables are compared field by field with a
   transient table parsed from the CSV, so float formatting cannot cause false failures.
 - `asset-reference.md` section 9 updated to the tests as built.
+- As built: the names live in `Public/IRContent.h` (`FIRAssetPaths`, `FIRMaterialParams`),
+  used by the sensor, environment, display widget, settings, and input component; the tests
+  also check each Custom node's include path (the checkpoint 3 failure mode of an
+  `#include` typed into the code) and the widget's image binding.
+- First run: the mapping test found the Level keys swapped in `IMC_IRSensorDefault` (asset
+  fixed) and the Pulse interval at 1.0 rather than the documented 0.1 (1.0 kept, docs
+  changed; `design.md` section 15). The editor log showed each material dropping its
+  include at load because the shader path was mapped after the materials loaded; the
+  mapping moved to an `InfraredSensorShaders` module at PostConfigInit, and each material
+  test now checks that the include survives in the cached expression data.
 
 Verify: all pass on the current assets; each check fails on a deliberate drift (a CSV
 value changed without re-import, a renamed material parameter, a renamed asset), then the
@@ -165,7 +175,7 @@ baselines across commits (`backlog.md`); recording and the asynchronous read-bac
 
 | Checkpoint | Status |
 | --- | --- |
-| 1. Gate script, engine discovery, build and unit-test steps | In progress |
-| 2. Load-and-assert asset tests | Proposed |
-| 3. GPU functional tests | Proposed |
-| 4. Documentation and sign-off | Proposed |
+| 1. Gate script, engine discovery, build and unit-test steps | Done (durations recorded at sign-off) |
+| 2. Load-and-assert asset tests | Implemented; awaiting build and verification |
+| 3. GPU functional tests | Planned |
+| 4. Documentation and sign-off | Planned |

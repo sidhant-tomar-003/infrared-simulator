@@ -927,6 +927,9 @@ Plugins/InfraredSensor/
   InfraredSensor.uplugin
   Data/Scenarios/ScenarioForest.csv, Data/Sensors/SensorPresets.csv
   Shaders/IRCommon.ush, IRSignal.ush, IRSensor.ush, IRDisplay.ush
+  Source/InfraredSensorShaders/
+    InfraredSensorShaders.Build.cs
+    Private/  InfraredSensorShadersModule.cpp (maps /Plugin/InfraredSensor; PostConfigInit)
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
@@ -986,10 +989,12 @@ automation tests (NFR-8).
   packing, PCG hash determinism and distribution, Box-Muller statistics, detector
   integration weights, frame-index computation, time-step-aware filters, setter clamping,
   preset parsing.
-- **Load-and-assert tests** (editor required): `MPC_IRWorld` parameter names; stage 1 and
-  stage 2 materials' domain, blendable location, and references; scenario and sensor-preset
-  DataTables against their CSVs; input assets. The per-asset checks are listed in
-  `asset-reference.md`.
+- **Load-and-assert tests** (editor required, `InfraredSensor.Assets.*`, built in Phase 4):
+  default asset paths; `MPC_IRWorld` parameter names; each material's domain, blendable
+  location or shading model, exact parameter set, Custom node include, and collection
+  references; the display widget; scenario and sensor-preset DataTables against their CSVs;
+  input actions and the mapping context. The names come from `IRContent.h`, shared with the
+  code. The per-asset checks are listed in `asset-reference.md` section 9.
 - **Functional tests** (committed maps): stencil class ordering; two sensors at once; mean
   signal invariant under `k`; signal precision ramp; determinism (rendering the same frame
   twice gives identical radiometric output).
@@ -1121,3 +1126,11 @@ automation tests (NFR-8).
 - **2026-11-01** Phase 3 signed off against the measured figures in section 10.1: NFR-3 met
   in the light benchmark scene. Texture memory is reported as a lower bound, because the
   RHI statistic leaves out per-frame scene textures.
+- **2026-11-03** Held keys repeat once a second (Pulse interval 1.0, the engine default).
+  0.1 s stepped too fast to judge each change; the interval is a property of the mapping
+  context, so a project can change it there.
+- **2026-11-03** The virtual shader path is mapped by a separate `InfraredSensorShaders`
+  module at loading phase PostConfigInit. Mapped from the main module (phase Default), it
+  came after the materials had loaded, so each material dropped its include from its cached
+  data and edits to the `.ush` files stopped invalidating its shaders (found in the editor
+  log during Phase 4 checkpoint 2).

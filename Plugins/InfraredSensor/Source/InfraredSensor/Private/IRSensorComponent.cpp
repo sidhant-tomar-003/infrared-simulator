@@ -1,6 +1,7 @@
 #include "IRSensorComponent.h"
 #include "InfraredSensorMath.h"
 #include "InfraredSensorModule.h"
+#include "IRContent.h"
 #include "IRFrameSink.h"
 #include "IRMath.h"
 #include "IRSensorSettings.h"
@@ -121,8 +122,8 @@ UIRSensorComponent::UIRSensorComponent()
 	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
 
 	// Plugin defaults, so a newly placed sensor works without setup.
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultSignal(TEXT("/InfraredSensor/M_IRSignal.M_IRSignal"));
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultSensorStage(TEXT("/InfraredSensor/M_IRSensorStage.M_IRSensorStage"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultSignal(FIRAssetPaths::SignalMaterial);
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultSensorStage(FIRAssetPaths::SensorStageMaterial);
 	SignalMaterial = DefaultSignal.Object;
 	SensorStageMaterial = DefaultSensorStage.Object;
 }
@@ -546,9 +547,7 @@ void UIRSensorComponent::CreateMaterialInstances()
 		Capture->PostProcessSettings.WeightedBlendables.Array.Empty();
 		Capture->PostProcessSettings.AddBlendable(SignalMID, 1.0f);
 
-		const TCHAR* const SignalScalars[] = { TEXT("TanHalfFovX"), TEXT("TanHalfFovY"), TEXT("ProviderMode"), TEXT("ThermalSpan"), TEXT("NumClasses") };
-		const TCHAR* const SignalTextures[] = { TEXT("ClassLUT") };
-		ValidateParameters(SignalMID, SignalScalars, SignalTextures, Owner);
+		ValidateParameters(SignalMID, FIRMaterialParams::SignalScalars, FIRMaterialParams::SignalTextures, Owner);
 	}
 	else
 	{
@@ -558,13 +557,11 @@ void UIRSensorComponent::CreateMaterialInstances()
 	if (SensorStageMaterial)
 	{
 		RadiometricMID = UMaterialInstanceDynamic::Create(SensorStageMaterial.Get(), this);
-		RadiometricMID->SetScalarParameterValue(TEXT("OutputMode"), 0.0f);
+		RadiometricMID->SetScalarParameterValue(FIRMaterialParams::OutputMode, 0.0f);
 		DisplayMID = UMaterialInstanceDynamic::Create(SensorStageMaterial.Get(), this);
-		DisplayMID->SetScalarParameterValue(TEXT("OutputMode"), 1.0f);
+		DisplayMID->SetScalarParameterValue(FIRMaterialParams::OutputMode, 1.0f);
 
-		const TCHAR* const StageScalars[] = { TEXT("DetectorX"), TEXT("DetectorY"), TEXT("SupersampleFactor"), TEXT("FrameIndex"), TEXT("NoiseSeed"), TEXT("NETD"), TEXT("Gain"), TEXT("Level"), TEXT("ThermalSpan"), TEXT("PaletteIndex"), TEXT("OutputMode") };
-		const TCHAR* const StageTextures[] = { TEXT("Signal") };
-		ValidateParameters(DisplayMID, StageScalars, StageTextures, Owner);
+		ValidateParameters(DisplayMID, FIRMaterialParams::StageScalars, FIRMaterialParams::StageTextures, Owner);
 	}
 	else
 	{
@@ -598,19 +595,19 @@ void UIRSensorComponent::UpdateMaterialInstances(int64 FrameIndex)
 		// horizontal; the vertical tangent follows from the detector aspect ratio.
 		const float TanHalfX = FMath::Tan(FMath::DegreesToRadians(Capture->FOVAngle * 0.5f));
 		const float TanHalfY = TanHalfX * static_cast<float>(Detector.Y) / static_cast<float>(Detector.X);
-		SignalMID->SetScalarParameterValue(TEXT("TanHalfFovX"), TanHalfX);
-		SignalMID->SetScalarParameterValue(TEXT("TanHalfFovY"), TanHalfY);
-		SignalMID->SetScalarParameterValue(TEXT("ProviderMode"), static_cast<float>(static_cast<uint8>(ProviderMode)));
-		SignalMID->SetScalarParameterValue(TEXT("ThermalSpan"), SafeThermalSpan);
+		SignalMID->SetScalarParameterValue(FIRMaterialParams::TanHalfFovX, TanHalfX);
+		SignalMID->SetScalarParameterValue(FIRMaterialParams::TanHalfFovY, TanHalfY);
+		SignalMID->SetScalarParameterValue(FIRMaterialParams::ProviderMode, static_cast<float>(static_cast<uint8>(ProviderMode)));
+		SignalMID->SetScalarParameterValue(FIRMaterialParams::ThermalSpan, SafeThermalSpan);
 
 		// The class lookup is shared world state; without it the material uses its luminance
 		// fallback (NumClasses 0).
 		const AIRThermalEnvironment* Env = ResolveEnvironment();
 		UTexture2D* ClassLUT = Env ? Env->GetClassLUT() : nullptr;
-		SignalMID->SetScalarParameterValue(TEXT("NumClasses"), ClassLUT ? static_cast<float>(Env->GetNumClasses()) : 0.0f);
+		SignalMID->SetScalarParameterValue(FIRMaterialParams::NumClasses, ClassLUT ? static_cast<float>(Env->GetNumClasses()) : 0.0f);
 		if (ClassLUT)
 		{
-			SignalMID->SetTextureParameterValue(TEXT("ClassLUT"), ClassLUT);
+			SignalMID->SetTextureParameterValue(FIRMaterialParams::ClassLUT, ClassLUT);
 		}
 	}
 
@@ -623,17 +620,17 @@ void UIRSensorComponent::UpdateMaterialInstances(int64 FrameIndex)
 		{
 			continue;
 		}
-		Stage->SetTextureParameterValue(TEXT("Signal"), SignalTarget);
-		Stage->SetScalarParameterValue(TEXT("DetectorX"), static_cast<float>(Detector.X));
-		Stage->SetScalarParameterValue(TEXT("DetectorY"), static_cast<float>(Detector.Y));
-		Stage->SetScalarParameterValue(TEXT("SupersampleFactor"), static_cast<float>(GetEffectiveSupersampleFactor()));
-		Stage->SetScalarParameterValue(TEXT("FrameIndex"), static_cast<float>(FrameBits));
-		Stage->SetScalarParameterValue(TEXT("NoiseSeed"), static_cast<float>(SeedBits));
-		Stage->SetScalarParameterValue(TEXT("NETD"), FMath::Clamp(NETD, 0.0f, MaxNETD));
-		Stage->SetScalarParameterValue(TEXT("Gain"), FMath::Clamp(Gain, 0.0f, MaxGain));
-		Stage->SetScalarParameterValue(TEXT("Level"), FMath::Clamp(Level, MinLevel, MaxLevel));
-		Stage->SetScalarParameterValue(TEXT("ThermalSpan"), SafeThermalSpan);
-		Stage->SetScalarParameterValue(TEXT("PaletteIndex"), static_cast<float>(static_cast<uint8>(Palette)));
+		Stage->SetTextureParameterValue(FIRMaterialParams::Signal, SignalTarget);
+		Stage->SetScalarParameterValue(FIRMaterialParams::DetectorX, static_cast<float>(Detector.X));
+		Stage->SetScalarParameterValue(FIRMaterialParams::DetectorY, static_cast<float>(Detector.Y));
+		Stage->SetScalarParameterValue(FIRMaterialParams::SupersampleFactor, static_cast<float>(GetEffectiveSupersampleFactor()));
+		Stage->SetScalarParameterValue(FIRMaterialParams::FrameIndex, static_cast<float>(FrameBits));
+		Stage->SetScalarParameterValue(FIRMaterialParams::NoiseSeed, static_cast<float>(SeedBits));
+		Stage->SetScalarParameterValue(FIRMaterialParams::NETD, FMath::Clamp(NETD, 0.0f, MaxNETD));
+		Stage->SetScalarParameterValue(FIRMaterialParams::Gain, FMath::Clamp(Gain, 0.0f, MaxGain));
+		Stage->SetScalarParameterValue(FIRMaterialParams::Level, FMath::Clamp(Level, MinLevel, MaxLevel));
+		Stage->SetScalarParameterValue(FIRMaterialParams::ThermalSpan, SafeThermalSpan);
+		Stage->SetScalarParameterValue(FIRMaterialParams::PaletteIndex, static_cast<float>(static_cast<uint8>(Palette)));
 	}
 }
 
