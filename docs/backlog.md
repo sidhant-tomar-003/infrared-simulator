@@ -67,7 +67,16 @@ to 4.7 ms more expensive, while the trimmed capture moved by at most 0.7 ms (`de
 section 10.1). Candidate causes are the persistent view state, the HDR capture source, and
 the default field of view changing from 90° to 50°. Separating them takes three benchmark
 runs, each with one change reverted. It matters only for untrimmed captures, which the
-sensor does not use.
+sensor does not use. Phase 4 turned anti-aliasing off in the capture (`design.md` section
+2.2); the Phase 3 figures include its cost, which for FXAA at these sizes is expected to be
+small, and a re-run of both sweeps would show it.
+
+## Gate start-up time
+
+A warm gate run takes about a minute (`phase-4-plan.md` section 7), of which about 30 s
+pass in the editor's automation framework between queuing the tests and starting the first
+one, with nothing logged. The tests themselves take about 2 s. Finding what the framework
+waits for (its search for test workers is a candidate) could halve the gate's duration.
 
 ## Video memory including scene textures
 

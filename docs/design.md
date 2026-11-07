@@ -101,6 +101,14 @@ skipped. The render-pixel cap arrives in checkpoint 5.
   Lumen, virtual shadow maps, and ray tracing in `Config/DefaultEngine.ini`; an untrimmed
   capture pays for all of them. The exact flag list is maintained in the C++ and in
   `asset-reference.md`, and is confirmed by the benchmark (section 10).
+- **No anti-aliasing.** The capture turns anti-aliasing off in both configurations. With it
+  on, the capture filters the stage 1 output after `M_IRSignal` has written it: at a class
+  edge the pixels either side read class 0.1 and 1.9 instead of 0 and 2, with offsets and
+  ranges blended the same way, and ranges on a flat panel were off by up to 0.13 m at the
+  image border. The blend was the same in two renders of the same frame, so it is a
+  post-process filter (FXAA, which runs after tonemapping) rather than temporal jitter.
+  Built (Phase 4, checkpoint 3); the functional tests `MeanUnderK`, `Noise`, and
+  `SlantRange` fail with it removed.
 - **Fixed exposure, no bloom.** The capture's post-process settings fix exposure (manual,
   bias 0) and disable bloom, so the linear scene colour read by stage 1 carries authored
   values unscaled and without halos.
@@ -145,7 +153,8 @@ minority surfaces tagged.
 
 ### 3.1 Signal target
 
-Status: Built (Phase 3, checkpoint 3); the precision test is a Phase 4 functional test.
+Status: Built (Phase 3, checkpoint 3); precision tested by the Phase 4 functional test
+`InfraredSensor.Functional.ClassMapping`.
 
 `RT_Signal` is an RGBA 16-bit float target at render resolution, written by `M_IRSignal`
 (`IRSignal.ush`):
@@ -164,15 +173,23 @@ value with no row in the profile reads as class 0. Range is the slant range,
 `depth * sqrt(1 + (x * tan(hfov / 2))^2 + (y * tan(vfov / 2))^2)` for a pixel at `(x, y)`
 in `[-1, 1]` (`FIRGeometry::SlantRangeMeters`); the actor passes the two tangents to the
 material, so the shader does not depend on view uniforms. At 60 000 m a 16-bit float is
-exact to 32 m.
+exact to 32 m. The depth is first corrected for the engine's decode
+(`FIRGeometry::SceneDepthFromEngine`): UE 5.5 reconstructs scene depth with a 1e-8 epsilon in
+the denominator (`CreateInvDeviceZToWorldZTransform`), which returns `D / (1 + 1e-8 * D)` for
+a true depth `D` in centimetres, 2% short at 20 km and 6% at 60 km (measured by the
+functional test `FarRange` before the correction).
 
 The post-processing chain stores colour as 16-bit floats, which have 11 significant bits.
 The spacing between representable values is 0.0078 K for offsets of 8 to 16 K, 0.016 K
 for 16 to 32 K, 0.031 K for 32 to 64 K, and 0.25 K for 256 to 512 K (fires). An absolute
 temperature near 288 K would quantize to 0.25 K, coarser than a 50 mK NETD, so stage 1
 carries the offset from ambient. Noise and absolute temperature are computed in stage 2 at
-32-bit precision. A precision test in Phase 3 renders a known offset ramp and checks the
-quantization against these figures.
+32-bit precision. The functional test `ClassMapping` (section 14) renders a ramp of class
+offsets across these bands and checks that the signal holds each as the 16-bit float of the
+offset, within half the spacing above. Values the shader computes, rather than reads from
+the class lookup, are rounded toward zero when written to the 16-bit target on the reference
+GPU (RTX 4060 Laptop, D3D12): they read up to one spacing low, half a spacing on average
+(measured on the range channel by `SlantRange` and `FarRange`).
 
 Temperatures are authored in degrees Celsius (ambient) and kelvin (differences, equal in
 magnitude). Radiometric math uses kelvin. Radiometric output reports kelvin.
@@ -480,6 +497,9 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
   index), never the wall clock (NFR-6).
 - Random values come from the PCG hash of explicit inputs (position, frame index, seed),
   never from engine random streams.
+- The capture has no anti-aliasing, so no filter blends the signal and no temporal method
+  jitters the projection (section 2.2). The functional test `InfraredSensor.Functional.Noise`
+  renders the same frame twice, with edges in view, and requires identical output.
 - Stateful effects (detector response, gain-control smoothing, fixed-pattern drift) use
   time-step-aware formulas and reset at the start of a recording.
 - A fixed-step render of the same sequence, presets, and seed reproduces the same
@@ -647,7 +667,12 @@ Grouped and derived calls: `ApplySensorPreset` (detector format, frame rate, NET
 BaseFOV from one preset row; returns false and changes nothing when the row is missing),
 `SetFidelity` and `GetFidelity`, `SetZoomLimits`, `GetEffectiveFOV`, and
 `GetEffectiveSupersampleFactor` (after the render-pixel cap). The environment has
-`SetAmbientTemp` and `SetScenarioProfile`.
+`SetAmbientTemp` and `SetScenarioProfile`, which during play take effect at once rather than
+on the environment's next tick.
+
+`RenderFrameNow(FrameIndex)` (C++) renders one sensor frame for an explicit frame index,
+whatever the clock says, and leaves the clock-driven cadence unchanged. The functional tests
+use it now and the Phase 5 recorder will.
 
 ### 7.3 Input bindings
 
@@ -699,6 +724,10 @@ committed machine path:
    `InstalledDirectory`. A GUID (source build) resolves through
    `HKEY_CURRENT_USER\SOFTWARE\Epic Games\Unreal Engine\Builds`.
 3. If neither resolves, the gate fails with instructions to set `UE_ROOT`.
+
+Built (Phase 4, checkpoint 1) for Windows. On Linux and macOS the gate requires `UE_ROOT`
+(and uses the platform's `Build.sh` and editor binary); discovery through Epic's
+`Install.ini` there is a later addition.
 
 `clang-format` is found on `PATH` or through the `CLANG_FORMAT` variable, as already
 documented in `standards.md`. Environment variables serve only as optional overrides; no
@@ -923,18 +952,22 @@ Plugins/InfraredSensor/
   InfraredSensor.uplugin
   Data/Scenarios/ScenarioForest.csv, Data/Sensors/SensorPresets.csv
   Shaders/IRCommon.ush, IRSignal.ush, IRSensor.ush, IRDisplay.ush
+  Source/InfraredSensorShaders/
+    InfraredSensorShaders.Build.cs
+    Private/  InfraredSensorShadersModule.cpp (maps /Plugin/InfraredSensor; PostConfigInit)
   Source/InfraredSensor/
     InfraredSensor.Build.cs
     Public/   InfraredSensorModule.h, InfraredSensorActor.h, InfraredSensorMath.h,
               InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h,
               IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
               IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h, IRSensorSettings.h,
-              IRSensorInputComponent.h
+              IRSensorInputComponent.h, IRContent.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
               IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
               IRDisplayWidget.cpp, IRSensorSettings.cpp, IRSensorInputComponent.cpp,
               Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
-              Tests/IRMathTests.cpp, Tests/IRSensorControlTests.cpp
+              Tests/IRMathTests.cpp, Tests/IRSensorControlTests.cpp,
+              Tests/IRAssetTests.cpp, Tests/IRFunctionalTests.cpp
   Content/
     MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
     Scenarios/DT_Scenario_Forest, Sensors/DT_SensorPresets, Input/IMC_IRSensorDefault,
@@ -982,17 +1015,32 @@ automation tests (NFR-8).
   packing, PCG hash determinism and distribution, Box-Muller statistics, detector
   integration weights, frame-index computation, time-step-aware filters, setter clamping,
   preset parsing.
-- **Load-and-assert tests** (editor required): `MPC_IRWorld` parameter names; stage 1 and
-  stage 2 materials' domain, blendable location, and references; scenario and sensor-preset
-  DataTables against their CSVs; input assets. The per-asset checks are listed in
-  `asset-reference.md`.
-- **Functional tests** (committed maps): stencil class ordering; two sensors at once; mean
-  signal invariant under `k`; signal precision ramp; determinism (rendering the same frame
-  twice gives identical radiometric output).
+- **Load-and-assert tests** (editor required, `InfraredSensor.Assets.*`, built in Phase 4):
+  default asset paths; `MPC_IRWorld` parameter names; each material's domain, blendable
+  location or shading model, exact parameter set, Custom node include, and collection
+  references; the display widget; scenario and sensor-preset DataTables against their CSVs;
+  input actions and the mapping context. The names come from `IRContent.h`, shared with the
+  code. The per-asset checks are listed in `asset-reference.md` section 9.
+- **Functional tests** (GPU, `InfraredSensor.Functional.*`, built in Phase 4): each builds
+  its scene in a transient game world from C++ and reads the sensor's targets back.
+  `ClassMapping`: every stencil class's offset and ID in the signal, ambient plus offset in
+  the radiometric output, and the display value in both palettes; a stencil with no row
+  reads as class 0; the signal holds each offset exactly as a 16-bit float, within the
+  spacing of section 3.1. `MeanUnderK`: at `k` 1 to 4, a quarter-view panel gives the same
+  temperature in every detector and the same image mean, with labels from the block centre.
+  `Noise`: the same frame index and seed render identically (edges included), the GPU noise
+  equals `FIRNoise` for every detector, another frame or seed changes it, and a frame index
+  of 2^24 + n renders as n. `SlantRange`: per-pixel range against
+  `FIRGeometry::SlantRangeMeters` at zoom 1 and 2, and an empty view at the maximum range.
+  `FarRange`: a panel at 50 m, 600 m, 2 km, and 20 km reads as its own range, which checks
+  the correction of the engine's depth decode (section 3.1).
+  `TwoSensors`: two sensors with different settings render their own views into their own
+  targets, neither disturbs the other, and both follow an ambient change.
 - **Benchmark** (section 10.3): performance figures for NFR-3.
 - **Gate.** The engine-backed `pre-push` gate (Phase 4, `ci-plan.md` section 2) compiles the
-  editor target and runs the unit and load-and-assert tests; functional tests join once the
-  committed maps exist.
+  editor target and runs the unit, load-and-assert, and functional tests, in about a minute
+  on the reference machine (`phase-4-plan.md` section 7). The functional tests are flagged
+  `NonNullRHI`: a run with `-nullrhi` leaves them out, so the gate always renders.
 
 ## 15. Decisions log
 
@@ -1015,6 +1063,8 @@ automation tests (NFR-8).
   parameters only.)
 - **2026-10-13** Scenario profiles are committed CSVs imported into DataTables.
 - **2026-10-13** Functional tests use a dedicated committed map; the demo map stays local.
+  (Superseded 2026-11-03: the functional tests build a transient world in C++ and need no
+  map; the demo map stays local.)
 - **2026-10-18** Phase 2 ships the forest profile only; the data path stays profile-generic.
 - **2026-10-18** The class lookup is a runtime `N x 1` RGBA 16-bit float texture bound on a
   dynamic material instance, not an MPC array. (Amended 2026-10-20: built and owned by the
@@ -1117,3 +1167,22 @@ automation tests (NFR-8).
 - **2026-11-01** Phase 3 signed off against the measured figures in section 10.1: NFR-3 met
   in the light benchmark scene. Texture memory is reported as a lower bound, because the
   RHI statistic leaves out per-frame scene textures.
+- **2026-11-08** Stage 1 corrects the engine's scene depth for the epsilon in its decode
+  (section 3.1) instead of accepting a range error that grows with distance (2% at 20 km).
+  The epsilon is an engine constant mirrored in `FIRGeometry::EngineDepthEpsilon`; the
+  functional test `FarRange` fails if a later engine version changes it.
+- **2026-11-03** The sensor capture has no anti-aliasing (section 2.2): it blended class
+  IDs, offsets, and ranges at edges. (Amended 2026-11-08: first attributed, from the engine
+  source, to TSR jitter; the drift check showed a deterministic post-process blend.)
+- **2026-11-03** The GPU functional tests build their scene in a transient, unticked game
+  world (`FTestWorldWrapper`) and render frames with `RenderFrameNow`, instead of loading a
+  committed map in Play-in-Editor: no binary asset, no Play-in-Editor start-up, and no
+  frames rendered other than the ones a test asks for.
+- **2026-11-03** Held keys repeat once a second (Pulse interval 1.0, the engine default).
+  0.1 s stepped too fast to judge each change; the interval is a property of the mapping
+  context, so a project can change it there.
+- **2026-11-03** The virtual shader path is mapped by a separate `InfraredSensorShaders`
+  module at loading phase PostConfigInit. Mapped from the main module (phase Default), it
+  came after the materials had loaded, so each material dropped its include from its cached
+  data and edits to the `.ush` files stopped invalidating its shaders (found in the editor
+  log during Phase 4 checkpoint 2).

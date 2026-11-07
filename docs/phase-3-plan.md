@@ -209,7 +209,8 @@ Acceptance criteria from `requirements.md` section 4.3, each with its evidence:
 
 Carried forward:
 
-- Phase 4 functional tests: signal precision ramp, mean under `k`, GPU determinism.
+- Phase 4 functional tests: signal precision ramp, mean under `k`, GPU determinism. (Done:
+  `phase-4-plan.md` section 7.)
 - Phase 5: Sequencer write-through for every animatable property; recording with the beauty
   view disabled.
 - `backlog.md`: the untrimmed capture cost change, and video memory including scene

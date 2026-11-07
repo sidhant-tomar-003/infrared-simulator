@@ -1,4 +1,5 @@
 #include "IRSensorInputComponent.h"
+#include "IRContent.h"
 #include "InfraredSensorModule.h"
 #include "IRMath.h"
 #include "IRSensorComponent.h"
@@ -15,11 +16,11 @@
 
 namespace
 {
-/** Plugin asset path of a default input asset (soft references, loaded at BeginPlay). */
+/** Soft reference to a default input asset (loaded at BeginPlay). */
 template <typename T>
 TSoftObjectPtr<T> DefaultInputAsset(const TCHAR* Name)
 {
-	return TSoftObjectPtr<T>(FSoftObjectPath(FString::Printf(TEXT("/InfraredSensor/Input/%s.%s"), Name, Name)));
+	return TSoftObjectPtr<T>(FSoftObjectPath(FIRAssetPaths::InputAsset(Name)));
 }
 
 /** Direction of an axis or digital action value: +1, -1, or 0. */
@@ -40,13 +41,13 @@ UIRSensorInputComponent::UIRSensorInputComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
 
-	MappingContext = DefaultInputAsset<UInputMappingContext>(TEXT("IMC_IRSensorDefault"));
-	ZoomAction = DefaultInputAsset<UInputAction>(TEXT("IA_IRZoom"));
-	GainAction = DefaultInputAsset<UInputAction>(TEXT("IA_IRGain"));
-	LevelAction = DefaultInputAsset<UInputAction>(TEXT("IA_IRLevel"));
-	PaletteAction = DefaultInputAsset<UInputAction>(TEXT("IA_IRPaletteCycle"));
-	ProviderAction = DefaultInputAsset<UInputAction>(TEXT("IA_IRProviderCycle"));
-	NextSensorAction = DefaultInputAsset<UInputAction>(TEXT("IA_IRNextSensor"));
+	MappingContext = DefaultInputAsset<UInputMappingContext>(FIRAssetPaths::InputMappingContext);
+	ZoomAction = DefaultInputAsset<UInputAction>(FIRAssetPaths::ZoomAction);
+	GainAction = DefaultInputAsset<UInputAction>(FIRAssetPaths::GainAction);
+	LevelAction = DefaultInputAsset<UInputAction>(FIRAssetPaths::LevelAction);
+	PaletteAction = DefaultInputAsset<UInputAction>(FIRAssetPaths::PaletteAction);
+	ProviderAction = DefaultInputAsset<UInputAction>(FIRAssetPaths::ProviderAction);
+	NextSensorAction = DefaultInputAsset<UInputAction>(FIRAssetPaths::NextSensorAction);
 }
 
 void UIRSensorInputComponent::BeginPlay()

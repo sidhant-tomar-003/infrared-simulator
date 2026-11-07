@@ -256,9 +256,10 @@ Downstream stages do not depend on which provider produced the value.
 - **NFR-8 (text-first data and configuration).** The source of truth is C++ defaults and
   committed text (CSV, ini). Binary assets are kept thin and validated by load-and-assert
   tests. Machine-specific values are never committed.
-- **NFR-9 (verification gate).** Every push passes an engine-backed gate (compile the
-  editor target, run the unit tests, run the load-and-assert asset tests) in addition to
-  the engine-free continuous-integration checks.
+- **NFR-9 (verification gate).** Every push that changes engine-relevant files passes an
+  engine-backed gate (compile the editor target, run the unit tests, the load-and-assert
+  asset tests, and the GPU functional tests) in addition to the engine-free
+  continuous-integration checks, which every push passes.
 - **NFR-10 (documentation).** The project is self-documenting. Each change lands with the
   matching updates to `design.md` and `asset-reference.md`, in the empirical register.
 
@@ -295,11 +296,17 @@ Downstream stages do not depend on which provider produced the value.
 
 ### 4.4 Phase 4: engine-backed verification gate
 
-- A push is blocked by a compile error, a failing unit test, or asset drift (Material
-  Parameter Collection names, material domain and references, scenario and sensor-preset
-  DataTables against their CSV sources).
+- A push that changes engine-relevant files is blocked by a compile error, a failing unit
+  test, asset drift (any check of the Phase 4 asset tests), or a failing GPU functional
+  test.
 - A push from a clean tree passes, with the engine located without any committed
   machine-specific path.
+- The gate refuses, listing the files, when engine-relevant paths have uncommitted or
+  untracked changes or the pushed commit is not the one checked out, and stops before
+  building when the editor has the project open.
+- A documentation-only push runs the engine-free checks only.
+- The deferred Phase 3 checks pass as functional tests: signal precision, the mean under
+  `k`, and GPU determinism.
 
 ### 4.5 Phase 5: recording and replay
 
@@ -340,12 +347,21 @@ the verification gate moved to Phases 4 and 6.
 - Housekeeping: 640×512 default, scenario DataTable rename to the `DT_` convention, removal
   of the shared render-target asset.
 
-### Phase 4: Engine-backed verification gate
+### Phase 4: Engine-backed verification gate (complete)
 
-The `pre-push` gate: compile the editor target, run the unit tests, and run the
-load-and-assert asset tests (Material Parameter Collection names, material domain,
-blendable location and references, scenario and sensor-preset DataTables against their CSV
-sources). Engine discovery from the project's engine association.
+The `pre-push` gate: compile the editor target, run the unit tests, the load-and-assert
+asset tests, and the GPU functional tests, whenever the pushed commits change
+engine-relevant files. Engine discovery from the project's engine association. Plan:
+`phase-4-plan.md`.
+
+- Asset tests: the world collection's exact scalar names; each pipeline material's domain,
+  blendable location or shading model, and every parameter name the C++ sets; collection
+  references; the display material and widget; each DataTable against its CSV, field by
+  field; input actions and the mapping context against the documented keys; every asset
+  path the C++ references by default.
+- GPU functional tests, with a read-back: class mapping and signal precision; the mean of a
+  uniform surface under `k`; noise determinism and CPU and GPU noise parity; slant range;
+  two sensors at once.
 
 ### Phase 5: Recording and replay
 

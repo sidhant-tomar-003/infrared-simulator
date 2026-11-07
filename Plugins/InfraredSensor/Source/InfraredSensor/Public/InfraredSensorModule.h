@@ -7,8 +7,8 @@
 INFRAREDSENSOR_API DECLARE_LOG_CATEGORY_EXTERN(LogInfraredSensor, Log, All);
 
 /**
- * Infrared Sensor plugin module. On startup it maps the plugin's Shaders folder to a
- * virtual shader path so material Custom nodes can include the IR post-process HLSL.
+ * Infrared Sensor plugin runtime module. The virtual shader path for the plugin's HLSL is
+ * mapped by the separate InfraredSensorShaders module, which loads earlier.
  */
 class FInfraredSensorModule : public IModuleInterface
 {

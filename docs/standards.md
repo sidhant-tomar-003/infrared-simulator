@@ -5,9 +5,9 @@ enforce them. It covers C++ formatting, naming, commit messages, Git LFS, Markdo
 CI jobs, and the local Git hooks. Each check lists what it verifies and how to resolve a
 failure.
 
-The engine-free checks described here are the current gate (CI section 1-2 of
-`ci-plan.md`). The engine-backed build and tests are deferred to the Phase 4 pre-push
-gate and are documented in the last section.
+The engine-free checks run in CI and the local hooks (`ci-plan.md` sections 1 and 2). The
+engine-backed build and tests run in the `pre-push` hook through
+`scripts/ci/engine_gate.sh`, documented in the last section.
 
 ## C++ formatting
 
@@ -55,8 +55,8 @@ Enforcement is layered, because no engine-free tool verifies identifier naming:
 
 - The **Unreal Header Tool** enforces prefixes on reflected types (`UCLASS`, `USTRUCT`,
   `UENUM`, `UINTERFACE`) at compile time and errors the build on a mismatch. This runs in
-  the Phase 4 pre-push gate (and the compile step of any engine-backed CI later), not in
-  the current engine-free checks.
+  the build step of the engine-backed `pre-push` gate (and of any engine-backed CI later),
+  not in the engine-free checks.
 - Non-reflected classes, the `b`/`T`/`S` prefixes, and general PascalCase are covered by
   review against this table.
 
@@ -150,8 +150,9 @@ with `git config core.hooksPath scripts/hooks`.
 
 - `pre-commit` runs clang-format on staged C/C++ and the LFS check on the staged index. It
   blocks malformed commits before they are created.
-- `pre-push` runs clang-format on all tracked C/C++ and the full LFS check, then delegates
-  to `git lfs pre-push` to upload objects. The Phase 4 engine gate is appended here.
+- `pre-push` runs clang-format on all tracked C/C++ and the full LFS check, then the
+  engine-backed gate (`scripts/ci/engine_gate.sh pre-push`, section "Engine-backed gate"),
+  then delegates to `git lfs pre-push` to upload objects.
 - `post-checkout`, `post-commit`, `post-merge` are Git LFS passthroughs. They exist
   because `core.hooksPath` bypasses the stock LFS hooks that `git lfs install` writes into
   `.git/hooks`; re-delegating keeps LFS smudge/upload behavior intact.
@@ -170,7 +171,7 @@ clone.
 | `git commit`                       | `pre-commit`: clang-format on staged C/C++, LFS integrity on the staged index. Then `post-commit` (LFS passthrough). |
 | `git checkout` / branch switch     | `post-checkout` (LFS passthrough).                                              |
 | `git merge` / `git pull`           | `post-merge` (LFS passthrough).                                                 |
-| `git push`                         | `pre-push`: clang-format on all tracked C/C++, full LFS integrity, then `git lfs pre-push`. Phase 4 appends the engine build and tests. |
+| `git push`                         | `pre-push`: clang-format on all tracked C/C++, full LFS integrity, the engine-backed gate (build and tests, only when the pushed commits change engine-relevant files), then `git lfs pre-push`. |
 | Pull request opened / pushed to / reopened, targeting `main` | All five CI jobs: `clang-format`, `editorconfig`, `lfs-integrity`, `markdownlint`, `conventional-commit`. |
 | Push to `main` (for example a merge landing) | Four CI jobs; `conventional-commit` is skipped (it is guarded to pull-request events). |
 | Push to any other branch with no open pull request | No CI runs. |
@@ -186,7 +187,7 @@ Edge behaviors:
 
 ## Worked example: a C++ file plus a binary-asset edit
 
-Scenario: a new `.cpp`/`.h` is added, and `M_IRSignal` or `MPC_IRSensor` is re-saved
+Scenario: a new `.cpp`/`.h` is added, and `M_IRSignal` or `MPC_IRWorld` is re-saved
 after changing material or parameter-collection properties (Git LFS replaces the `.uasset`
 with a new pointer).
 
@@ -203,20 +204,23 @@ with a new pointer).
   never downloaded), lint any changed Markdown, and check the pull request title. On the Free
   plan these are advisory.
 
-Not verified by any of the above, and deferred to the Phase 4 engine-backed `pre-push` gate:
+Not verified by the engine-free checks, and covered by the engine-backed `pre-push` gate
+(the push changes engine-relevant files, so the gate runs):
 
-- The new C++ is not compiled, so a build break passes every current check.
-- Unreal naming prefixes on any new reflected types (`UCLASS`/`USTRUCT`) are not checked;
-  the Unreal Header Tool enforces them at compile time, which is the Phase 4 build step.
-- The `.uasset` is validated only as a well-formed pointer. Its contents are not inspected,
-  so a property change that breaks a parameter binding, or drifts from the committed text
-  values in `asset-reference.md`, is not caught here. The load-and-assert asset tests in the
-  Phase 4 gate cover exactly that.
-- The unit tests (`InfraredSensor.*`) do not run.
+- The new C++ is compiled; a build break blocks the push.
+- Unreal naming prefixes on new reflected types (`UCLASS`/`USTRUCT`) are checked by the
+  Unreal Header Tool during that build.
+- The unit tests (`InfraredSensor.*`) run.
+- The `.uasset` is validated by CI only as a well-formed pointer. Its contents (a renamed
+  parameter, a changed material setting, or drift from the committed text values in
+  `asset-reference.md`) are checked by the load-and-assert asset tests in the gate.
+- The GPU functional tests render sensor frames, so a material change that alters the
+  output (a wrong setting, a shader that no longer matches its C++ mirror) fails the push
+  even when every name is right.
 
-The current layer gates form: formatting, LFS integrity, whitespace, pull-request naming,
-and documentation. It does not yet verify that the code builds or that a binary asset's
-contents are correct.
+The engine-free layer gates form: formatting, LFS integrity, whitespace, pull-request
+naming, and documentation. The engine-backed gate verifies that the code builds and the
+tests pass; CI does not run it, so a push made with `--no-verify` is not caught later.
 
 ## Branch protection
 
@@ -231,21 +235,74 @@ and the local hooks are the operative gate.
 
 ## Engine-backed gate (Phase 4)
 
-Scheduled for Phase 4, directly after the pipeline refactor, so the load-and-assert checks
-target the refactored assets (`asset-reference.md` section 9). Using the locally installed
-UE 5.5, the `pre-push` hook will, at the marked seam:
+`scripts/ci/engine_gate.sh` builds the editor target and runs the automation tests with
+the locally installed engine. The `pre-push` hook runs it; it is also the way to build and
+test by hand. It runs from any directory (it finds the repository from its own location):
 
-1. compile the editor target (`Build.bat InfraredSimulatorEditor Win64 Development`),
-2. run the unit tests (`Automation RunTests InfraredSensor`),
-3. run the load-and-assert asset-consistency tests (binary assets against their committed
-   text values).
+| Command | What it does |
+| --- | --- |
+| `scripts/ci/engine_gate.sh engine` | Prints the engine folder and how it was found. |
+| `scripts/ci/engine_gate.sh build` | Compiles the editor target (`<Project>Editor`, Development). |
+| `scripts/ci/engine_gate.sh test [Filter] [-- Arg...]` | Runs `Automation RunTests <Filter>` (default `InfraredSensor`) in the command-line editor, rendering off-screen; arguments after `--` go to the editor. |
+| `scripts/ci/engine_gate.sh all` | The guards below, then `build`, then `test`. |
+| `scripts/ci/engine_gate.sh pre-push` | Reads the pushed refs on stdin and runs `all` when the pushed commits change engine-relevant files. |
 
-The three steps live in a shared `scripts/ci/engine_gate.sh`, invoked by the `pre-push`
-hook at its marked seam (the same shared-script pattern as the engine-free checks). The
-engine location is machine-local and is never committed: the script resolves it from
-`EngineAssociation` in `InfraredSimulator.uproject` through the engine's registry entries,
-and an exported `UE_ROOT` overrides discovery (`design.md` section 8.2). No
-repository-level environment file is used.
+Behaviour:
+
+- **Engine discovery** (`design.md` section 8.2): `UE_ROOT` if exported; otherwise
+  `EngineAssociation` in the `.uproject` through the Windows registry (the launcher's
+  install of that version, or a registered source build). Nothing machine-specific is
+  committed. On Linux and macOS, `UE_ROOT` is required (untested platforms).
+- **When the engine steps run.** Engine-relevant paths are `Plugins/`, `Source/`,
+  `Config/`, the `.uproject`, and the gate script. A push whose commits change none of
+  them (documentation, CI configuration) reports a skip. For a new branch the commits are
+  compared with the remote default branch.
+- **Guards** (in `all` and `pre-push`): the gate refuses, listing the files, when
+  engine-relevant paths have uncommitted or untracked changes, and when the pushed commit
+  is not the one checked out, because it builds and tests the working tree. It stops before
+  building when an editor has the project open (Live Coding blocks the build), or when an
+  Unreal Build Tool is already building it (a new build would wait silently on its lock),
+  naming the process IDs.
+- **Interrupting.** Ctrl+C ends the run's Unreal Build Tool and command-line editor
+  processes for the project, with their child processes, so an interrupted run leaves
+  nothing holding the build lock.
+- **Results.** One line per step on the console. Each run's build log, editor log, and
+  automation report (`report/index.json`) are in `Saved/IRGate/<time>/`. The test step
+  fails on any failed or not-run test, or when no test ran, and then prints each failing
+  test with its first five errors and the number of further errors.
+- **Duration.** About a minute for a warm run on the reference machine: an incremental
+  build, about 13 s of editor start-up, about 30 s of automation start-up, and about 2 s
+  for the tests. The first run after a shader change recompiles the stage materials and
+  takes about two minutes. Figures: `phase-4-plan.md` section 7.
+- **Requirements.** Bash, git, sed, and grep (Git for Windows provides them), and on
+  Windows `reg` and PowerShell. No Python or other tools.
+- **Which bash.** On Windows, run it from Git Bash. From PowerShell, Git's bash is found
+  from wherever `git` is installed (`git.exe` is in `<Git>\cmd`, `bash.exe` in
+  `<Git>\bin`):
+  `& (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'bin\bash.exe') scripts/ci/engine_gate.sh <command>`.
+  A plain `bash` typed in PowerShell or cmd is often WSL's Linux bash, which cannot drive
+  the Windows engine; the script detects it and says so. The git hooks always use Git for
+  Windows' bash.
+
+Resolving a failure: a build failure shows the compiler errors in the build output and in
+`build.log`. A test failure prints each failing test and its first errors; the rest are in
+`test.log` between `BeginEvents: <test>` and `EndEvents: <test>`. By test group:
+
+| Tests | What they verify | Resolving a failure |
+| --- | --- | --- |
+| `InfraredSensor.Assets.*` | Each binary asset against the names in `IRContent.h` and the committed CSVs (`asset-reference.md` section 9) | The error names the asset, the item, and both values. Fix the asset (re-save, or re-import the CSV); when the change is intended, change `IRContent.h` (or the CSV) and `asset-reference.md` with it. |
+| `InfraredSensor.Functional.*` | Rendered sensor output against the C++ mirrors in `IRMath.h` (`design.md` section 14); needs a GPU | The error gives the pixel, the measured value, and the expected one. A shader and its C++ mirror must change together. A whole frame of plausible but wrong values points at a material setting or at a material that failed to compile and fell back to the engine default (search `test.log` for `LogShaderCompilers` and `LogMaterial` errors). |
+| Other `InfraredSensor.*` | Unit tests of the C++ (math, clock, presets, setters, scenario packing) | The error names the check and both values. |
+
+A build that repeats `UbaSessionServer - Delaying N processes from spawning due to memory
+pressure` is waiting, without a time limit, for the system's committed memory to fall below
+the commit limit (physical memory plus page file). It is a machine condition, not a gate
+failure, and affects manual builds equally. The remedies are a larger maximum page file
+(the Unreal Build Accelerator's own advice; the maximum reserves no disk space until used)
+and ending processes that hold large commitments (Task Manager, Details, the Commit size
+column), such as leftover editor or compiler processes or a running WSL virtual machine. `git push --no-verify`
+skips the gate deliberately (for example to back up work in progress to a branch); CI does
+not run the engine steps, so a skipped gate is not caught later.
 
 A self-hosted GitHub Actions runner with UE 5.5 moves these server-side later, reported as
 a required status check. See `ci-plan.md` sections 2 and 4.

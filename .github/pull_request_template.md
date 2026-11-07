@@ -16,11 +16,12 @@ One or two sentences on what this change does and the motivation.
 ## Testing
 
 - [ ] Editor target compiles.
-- [ ] Unit tests pass (`InfraredSensor.*`: `Automation RunTests InfraredSensor`).
-- [ ] Load-and-assert asset tests pass (binary assets consistent with committed text).
+- [ ] Unit tests pass (`InfraredSensor.*`).
+- [ ] Load-and-assert asset tests pass (`InfraredSensor.Assets.*`: binary assets consistent with committed text).
+- [ ] GPU functional tests pass (`InfraredSensor.Functional.*`: rendered output matches the C++ mirrors).
 - [ ] Not applicable (docs-only or config-only change).
 
-<!-- Remove boxes that do not apply. Until the Phase 4 engine-backed pre-push gate exists, the build and tests are run manually before committing. -->
+<!-- Remove boxes that do not apply. The engine-backed pre-push gate (scripts/ci/engine_gate.sh) builds and tests when the pushed commits change engine-relevant files; tick the boxes it covered. -->
 
 ## Notes
 

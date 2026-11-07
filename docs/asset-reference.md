@@ -28,7 +28,8 @@ are set on each sensor's dynamic material instances (sections 2 and 6).
 ## 2. Pipeline materials
 
 All shader math is in `Plugins/InfraredSensor/Shaders`, reached through the virtual path
-`/Plugin/InfraredSensor` that the plugin module maps at startup. The materials are only the
+`/Plugin/InfraredSensor` that the plugin's `InfraredSensorShaders` module maps at startup
+(loading phase PostConfigInit, so before any material that includes it loads). The materials are only the
 wiring. Parameters marked "set at runtime" are written by `AInfraredSensor` on a dynamic
 instance before each sensor frame; their stored defaults only matter in the material
 preview.
@@ -37,6 +38,11 @@ preview.
 
 - Material Domain: Post Process. Blendable Location: Replacing the Tonemapper. Output
   Alpha: off.
+- Allow Negative Emissive Color: on (Material details, Advanced). The signal carries offsets
+  from ambient, which are negative for anything colder (water, or a dark pixel in the
+  luminance fallback). Without this setting the engine clamps the emissive output at zero,
+  so those pixels read as ambient with no warning (found by the Phase 4 functional test
+  `ClassMapping`).
 - A single Custom node, output connected to Emissive Color:
   - Output Type: CMOT Float 3.
   - Include File Paths: `/Plugin/InfraredSensor/IRSignal.ush`.
@@ -157,24 +163,26 @@ Input actions:
 | Action | Key | Modifiers | Triggers |
 | --- | --- | --- | --- |
 | `IA_IRZoom` | Mouse Wheel Axis | none | none |
-| `IA_IRZoom` | `=` (Equals) | none | Pulse (Interval 0.1, Trigger On Start) |
-| `IA_IRZoom` | `-` (Hyphen) | Negate | Pulse (Interval 0.1, Trigger On Start) |
-| `IA_IRGain` | `]` (Right Bracket) | none | Pulse (Interval 0.1, Trigger On Start) |
-| `IA_IRGain` | `[` (Left Bracket) | Negate | Pulse (Interval 0.1, Trigger On Start) |
-| `IA_IRLevel` | `.` (Period) | none | Pulse (Interval 0.1, Trigger On Start) |
-| `IA_IRLevel` | `,` (Comma) | Negate | Pulse (Interval 0.1, Trigger On Start) |
+| `IA_IRZoom` | `=` (Equals) | none | Pulse (Interval 1.0, Trigger On Start) |
+| `IA_IRZoom` | `-` (Hyphen) | Negate | Pulse (Interval 1.0, Trigger On Start) |
+| `IA_IRGain` | `]` (Right Bracket) | none | Pulse (Interval 1.0, Trigger On Start) |
+| `IA_IRGain` | `[` (Left Bracket) | Negate | Pulse (Interval 1.0, Trigger On Start) |
+| `IA_IRLevel` | `.` (Period) | none | Pulse (Interval 1.0, Trigger On Start) |
+| `IA_IRLevel` | `,` (Comma) | Negate | Pulse (Interval 1.0, Trigger On Start) |
 | `IA_IRPaletteCycle` | P | none | Pressed |
 | `IA_IRProviderCycle` | O | none | Pressed |
 | `IA_IRNextSensor` | N | none | Pressed |
 
 Each trigger is one step (zoom and gain ×1.1 or ÷1.1, level ±0.02); Pulse repeats the step
-every 0.1 s while a key is held. The keys avoid WASD, the mouse look axes, and the engine's
+once a second while a key is held, slow enough to see each step's effect before the next
+(0.1 s was tried and was too fast to use). The keys avoid WASD, the mouse look axes, and the engine's
 debug keys in UE 5.5: `;` (debug camera) and F1 to F5, F9, F11, Page Up, Page Down
 (`Engine/Config/BaseInput.ini`, `DebugExecBindings`); `'` (Gameplay Debugger activation) and,
 while that debugger is open, Tab and the numeric keypad (`BaseEngine.ini`); and Ctrl+Tab and
 Ctrl+Shift with `.`, `,`, or `/`. A project whose pawn uses any of the chosen keys remaps them
 in this asset. (First authored with `'`, `;`, and Tab; changed after the first build because
-of those engine bindings.)
+of those engine bindings.) Increase is the unmodified key and decrease carries Negate: `=`,
+`]`, and `.` raise; `-`, `[`, and `,` lower.
 
 ## 5. DataTables
 
@@ -281,26 +289,35 @@ Each asset's configuration is recorded in this document when it lands.
 
 ## 9. Validation tests (the irreducibly-visual guard)
 
-Because these assets are binary, they are guarded by load-and-assert automation tests that
-need the editor. The tests are implemented in Phase 4 against the refactored assets and run
-in the engine-backed `pre-push` gate (`ci-plan.md` section 2):
+Because these assets are binary, they are guarded by load-and-assert automation tests
+(`Private/Tests/IRAssetTests.cpp`, built in Phase 4 checkpoint 2), run by the engine-backed
+`pre-push` gate (`standards.md`, "Engine-backed gate"). The asset paths and parameter names
+they check against are the ones the C++ uses, defined once in `IRContent.h`
+(`FIRAssetPaths`, `FIRMaterialParams`), so the code and the assets cannot drift apart
+unnoticed. Parameter sets are compared exactly: a missing parameter is one the C++ sets and
+the material lacks; an unexpected one is stale or misnamed.
 
-- `MPC_IRWorld`: loads; exposes exactly the world scalar names.
-- `M_IRSignal`: loads; Material Domain is Post Process; blendable location is Replacing the
-  Tonemapper; exposes the scalar and texture parameters of section 2.1; compiles without
-  error.
-- `M_IRSensorStage`: loads; Material Domain is Surface and shading model Unlit; exposes the
-  parameters of section 2.2; references `MPC_IRWorld`; compiles without error.
-- `DT_Scenario_Forest`: loads; row struct is `FIRScenarioClassRow`; rows equal
-  `ScenarioForest.csv`.
-- `DT_SensorPresets`: loads; row struct is `FIRSensorPresetRow`; rows equal
-  `SensorPresets.csv`.
-- `WBP_IRDisplay`: loads; parent class is `UIRDisplayWidget`; contains an Image named
-  `SensorImage`.
-- `M_IRDisplayUI`: loads; Material Domain is User Interface; exposes `Display` and
-  `NearestFilter`; compiles without error.
-- Input assets: the six actions load with the value types of section 4.2;
-  `IMC_IRSensorDefault` maps every one of them.
+| Test (`InfraredSensor.Assets.*`) | Checks |
+| --- | --- |
+| `DefaultPaths` | Every asset the C++ references by default loads with the expected type (the three pipeline materials, `MPC_IRWorld`, both DataTables, the mapping context and six input actions); the plugin settings point at `DT_SensorPresets`. |
+| `WorldCollection` | `MPC_IRWorld` has exactly the world scalars (section 1) and no vector parameters. |
+| `SignalMaterial` | `M_IRSignal`: domain Post Process; blendable location Replacing the Tonemapper; Allow Negative Emissive Color on; exactly the parameters of section 2.1; one Custom node, including `/Plugin/InfraredSensor/IRSignal.ush` through Include File Paths with no `#include` in its code; no collection reference. |
+| `SensorStageMaterial` | `M_IRSensorStage`: domain Surface; Unlit only; Opaque; exactly the parameters of section 2.2; one Custom node including `IRSensor.ush`; references `MPC_IRWorld` and no other collection. |
+| `DisplayMaterial` | `M_IRDisplayUI`: domain User Interface; Opaque; exactly `Display` and `NearestFilter`; one Custom node including `IRDisplay.ush`. |
+| `DisplayWidget` | `WBP_IRDisplay` derives from `UIRDisplayWidget` and contains an Image named `SensorImage`. |
+| `ScenarioTable` | `DT_Scenario_Forest` has row struct `FIRScenarioClassRow` and equals `ScenarioForest.csv` row by row and field by field (the CSV parsed with the same struct, as an import would). A difference names the row, field, and both values. |
+| `SensorPresetTable` | The same for `DT_SensorPresets` (`FIRSensorPresetRow`) against `SensorPresets.csv`. |
+| `InputActions` | The six input actions have the value types of section 4.2. |
+| `InputMappingContext` | `IMC_IRSensorDefault` maps exactly the key table of section 4.2: action, key, Negate modifier, and trigger (Pulse with interval 1.0 and trigger on start, Pressed, or none). |
+
+Each material test also checks that its include is still in the material's cached expression
+data. The engine drops an include it cannot resolve when the material loads, and the include's
+file hash is part of the shader map key, so a dropped include means edits to that `.ush` file
+no longer rebuild the material's shaders.
+
+Not covered here: whether a material's shaders compile. A compile failure makes the engine
+fall back to a default material, which the GPU functional tests (Phase 4 checkpoint 3)
+detect through the rendered values.
 
 The functional tests (`design.md` section 14) use committed plugin maps, separate from the
 untracked demo map.

@@ -1,4 +1,5 @@
 #include "IRSensorSettings.h"
+#include "IRContent.h"
 
 #include "Engine/DataTable.h"
 
@@ -6,7 +7,7 @@ UIRSensorSettings::UIRSensorSettings()
 {
 	CategoryName = TEXT("Plugins");
 	SectionName = TEXT("IR Sensor");
-	SensorPresetTable = TSoftObjectPtr<UDataTable>(FSoftObjectPath(TEXT("/InfraredSensor/Sensors/DT_SensorPresets.DT_SensorPresets")));
+	SensorPresetTable = TSoftObjectPtr<UDataTable>(FSoftObjectPath(FIRAssetPaths::SensorPresets));
 }
 
 int64 UIRSensorSettings::GetMaxRenderPixels() const

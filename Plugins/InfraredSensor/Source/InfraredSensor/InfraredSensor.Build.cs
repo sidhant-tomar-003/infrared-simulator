@@ -18,6 +18,7 @@ public class InfraredSensor : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"EnhancedInput",
+			"InputCore", // EKeys, for the input mapping asset test
 			"RenderCore",
 			"RHI",
 			"Projects",

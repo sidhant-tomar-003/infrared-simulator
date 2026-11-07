@@ -24,7 +24,7 @@ development with C++" workload; the pinned version is recorded in `docs/standard
 | Hook            | Runs                                                              |
 | --------------- | ----------------------------------------------------------------- |
 | `pre-commit`    | clang-format on staged C/C++, LFS integrity on the staged index.  |
-| `pre-push`      | clang-format on all tracked C/C++, LFS integrity, then LFS upload. Phase 4 appends the engine build and tests. |
+| `pre-push`      | clang-format on all tracked C/C++, LFS integrity, the engine-backed gate (`scripts/ci/engine_gate.sh`: build, then the unit, asset, and GPU functional tests, when engine-relevant files changed), then LFS upload. |
 | `post-checkout` | Git LFS passthrough.                                              |
 | `post-commit`   | Git LFS passthrough.                                              |
 | `post-merge`    | Git LFS passthrough.                                              |
@@ -32,4 +32,5 @@ development with C++" workload; the pinned version is recorded in `docs/standard
 ## Bypass
 
 `git commit --no-verify` or `git push --no-verify` skips the hooks. CI runs the same
-checks regardless.
+engine-free checks regardless; it does not run the engine-backed gate, so a push made with
+`--no-verify` is not built or tested anywhere.
