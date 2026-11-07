@@ -150,6 +150,32 @@ struct FIRGeometry
 	static constexpr float MaxRangeMeters = 60000.0f;
 
 	/**
+	 * Epsilon in the engine's scene depth decode. UE 5.5 reconstructs depth as
+	 * 1 / (DeviceZ * C1 - C2) and lowers C2 by this amount to avoid a division by zero for the
+	 * sky (CreateInvDeviceZToWorldZTransform in Engine/Private/SceneView.cpp). For a true depth
+	 * D in centimetres the decoded depth is D / (1 + 1e-8 * D): 0.2% short at 2 km, 2% at 20 km,
+	 * 6% at 60 km.
+	 */
+	static constexpr float EngineDepthEpsilon = 1.0e-8f;
+
+	/**
+	 * True depth in centimetres from the engine's scene depth, undoing EngineDepthEpsilon:
+	 * D = 1 / (1 / Engine - epsilon). Depths at or beyond MaxRangeMeters, including the sky (an
+	 * engine depth near 1 / epsilon) and non-positive input, return MaxRangeMeters in
+	 * centimetres. Mirrors IR_SceneDepthFromEngine in IRSignal.ush.
+	 */
+	static float SceneDepthFromEngine(float EngineDepthCm)
+	{
+		constexpr float MaxDepthCm = MaxRangeMeters * 100.0f;
+		if (!(EngineDepthCm > 0.0f))
+		{
+			return MaxDepthCm;
+		}
+		const float InvDepth = 1.0f / EngineDepthCm - EngineDepthEpsilon;
+		return (InvDepth > 1.0f / MaxDepthCm) ? 1.0f / InvDepth : MaxDepthCm;
+	}
+
+	/**
 	 * Slant range in metres from scene depth (distance along the view axis, in centimetres).
 	 * Ndc is the pixel's position in [-1, 1] on each axis; TanHalfFov is the tangent of half the
 	 * horizontal and vertical field of view. The view ray through the pixel is

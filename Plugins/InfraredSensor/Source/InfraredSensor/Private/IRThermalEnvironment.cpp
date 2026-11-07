@@ -83,11 +83,20 @@ float AIRThermalEnvironment::GetAmbientTemp() const
 void AIRThermalEnvironment::SetAmbientTemp(float NewAmbientTempC)
 {
 	AmbientTemp = FIRParamRange::ClampFinite(NewAmbientTempC, MinAmbientTempC, MaxAmbientTempC, AmbientTemp);
+	if (HasActorBegunPlay())
+	{
+		UpdateWorldParameters();
+	}
 }
 
 void AIRThermalEnvironment::SetScenarioProfile(UDataTable* NewProfile)
 {
 	ScenarioProfile = NewProfile;
+	if (HasActorBegunPlay() && ScenarioProfile != BuiltProfile)
+	{
+		RebuildClassLUT();
+		BuiltProfile = ScenarioProfile;
+	}
 }
 
 void AIRThermalEnvironment::UpdateWorldParameters()

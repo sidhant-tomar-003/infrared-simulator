@@ -197,9 +197,9 @@ void ExpectTableMatchesCsv(FAutomationTestBase& Test, const UDataTable* Table, c
 		}
 	}
 }
-} // namespace IRAssetTests
 
-using namespace IRAssetTests;
+// The tests are inside the namespace too: a file-scope using-directive would leak into the other
+// files of a unity build.
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRAssetDefaultPathsTest, "InfraredSensor.Assets.DefaultPaths", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -251,6 +251,9 @@ bool FIRAssetSignalMaterialTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("M_IRSignal domain is Post Process"), Material->MaterialDomain == MD_PostProcess);
 	TestTrue(TEXT("M_IRSignal blendable location is Replacing the Tonemapper"), Material->BlendableLocation == BL_ReplacingTonemapper);
+	// Without it the engine clamps the emissive output at zero, so every class colder than
+	// ambient (a negative offset) reads as ambient (MATERIAL_ALLOW_NEGATIVE_EMISSIVECOLOR).
+	TestTrue(TEXT("M_IRSignal allows negative emissive colour"), Material->bAllowNegativeEmissiveColor != 0);
 	ExpectNameSet(*this, TEXT("M_IRSignal scalar parameters"), ScalarParameterNames(Material), FIRMaterialParams::SignalScalars);
 	ExpectNameSet(*this, TEXT("M_IRSignal texture parameters"), TextureParameterNames(Material), FIRMaterialParams::SignalTextures);
 	ExpectCustomNodeInclude(*this, Material, TEXT("/Plugin/InfraredSensor/IRSignal.ush"));
@@ -443,5 +446,6 @@ bool FIRAssetInputMappingTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("IMC_IRSensorDefault mapping count"), Context->GetMappings().Num(), Expected.Num());
 	return true;
 }
+} // namespace IRAssetTests
 
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

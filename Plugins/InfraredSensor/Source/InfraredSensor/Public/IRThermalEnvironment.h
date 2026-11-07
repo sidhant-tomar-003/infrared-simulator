@@ -37,11 +37,15 @@ public:
 	UFUNCTION(BlueprintPure, Category = "IR Environment")
 	float GetAmbientTemp() const;
 
-	/** Sets the ambient temperature, clamped to [MinAmbientTempC, MaxAmbientTempC]; non-finite input is ignored. */
+	/**
+	 * Sets the ambient temperature, clamped to [MinAmbientTempC, MaxAmbientTempC]; non-finite
+	 * input is ignored. During play it reaches the world parameters at once, so the next sensor
+	 * frame uses it.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "IR Environment")
 	void SetAmbientTemp(float NewAmbientTempC);
 
-	/** Binds a scenario profile (null for none); the class lookup rebuilds on the next tick. */
+	/** Binds a scenario profile (null for none). During play the class lookup rebuilds at once. */
 	UFUNCTION(BlueprintCallable, Category = "IR Environment")
 	void SetScenarioProfile(UDataTable* NewProfile);
 

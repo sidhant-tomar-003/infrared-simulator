@@ -213,6 +213,30 @@ bool FIRGeometrySlantRangeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRGeometryEngineDepthTest, "InfraredSensor.Geometry.EngineDepth", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIRGeometryEngineDepthTest::RunTest(const FString& Parameters)
+{
+	// The engine's decode for a reversed, infinite projection with near plane N:
+	// 1 / (DeviceZ / N + epsilon), with DeviceZ = N / D.
+	constexpr float NearCm = 10.0f;
+	const auto EngineDepth = [&](float TrueDepthCm)
+	{
+		const float DeviceZ = NearCm / TrueDepthCm;
+		return 1.0f / (DeviceZ / NearCm + FIRGeometry::EngineDepthEpsilon);
+	};
+	for (const float DepthCm : { 10.0f, 1000.0f, 200000.0f, 2000000.0f, 5900000.0f })
+	{
+		TestEqual(*FString::Printf(TEXT("%.0f cm round-trips"), DepthCm), FIRGeometry::SceneDepthFromEngine(EngineDepth(DepthCm)), DepthCm, DepthCm * 1.0e-5f);
+	}
+	TestTrue(TEXT("the decode is 2% short at 20 km, which the correction removes"), EngineDepth(2000000.0f) < 0.981f * 2000000.0f);
+	const float MaxDepthCm = FIRGeometry::MaxRangeMeters * 100.0f;
+	TestEqual(TEXT("sky (DeviceZ 0) reads the maximum depth"), FIRGeometry::SceneDepthFromEngine(1.0f / FIRGeometry::EngineDepthEpsilon), MaxDepthCm);
+	TestEqual(TEXT("beyond the maximum reads the maximum"), FIRGeometry::SceneDepthFromEngine(EngineDepth(1.0e7f)), MaxDepthCm);
+	TestEqual(TEXT("non-positive input reads the maximum"), FIRGeometry::SceneDepthFromEngine(0.0f), MaxDepthCm);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRDisplayValueTest, "InfraredSensor.Display.Mapping", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FIRDisplayValueTest::RunTest(const FString& Parameters)

@@ -85,6 +85,14 @@ These depend on engine behaviour and are confirmed by a spike before the rest is
   scene (surfaces, classes, environment, sensors) is spawned from C++, so it is text and
   reviewable; the map itself is an empty level. Fallback: run
   the functional tests in a separate editor invocation with a window.
+  As built (checkpoint 3): no map and no Play-in-Editor. Each test creates a transient game
+  world with the engine's `FTestWorldWrapper` (`Tests/AutomationCommon.h`), begins play,
+  spawns the scene, and never ticks the world, so only the frames the test asks for are
+  rendered. A scene capture renders into its own target on the render thread without a
+  viewport (`USceneCaptureComponent2D::CaptureScene`), so nothing needs a level or a window.
+  The tests are flagged `NonNullRHI` and run in the gate's `UnrealEditor-Cmd` with
+  `-RenderOffscreen` (D3D12 on the reference machine). This supersedes the committed test
+  map (`design.md` section 15).
 - **Rendering a chosen frame.** Tests and the Phase 5 recorder both need to render a
   sensor frame for an explicit frame index. Planned: a C++ `RenderFrameNow(FrameIndex)` on
   the sensor component, used by the tests now and the recorder later.
@@ -149,11 +157,44 @@ drift is reverted.
 ### Checkpoint 3: GPU functional tests
 
 - `RenderFrameNow` on the sensor component; synchronous read-back helpers for tests.
-- Committed test map `Plugins/InfraredSensor/Content/Maps/IRFunctionalTest` (empty level);
-  the scene is spawned in C++.
+- No committed test map: the scene is built in C++ in a transient world (section 3; the
+  plan had an empty committed map loaded in Play-in-Editor).
 - Tests (`InfraredSensor.Functional.*`): class mapping and precision against the 16-bit
   float figures of `design.md` section 3.1; mean under `k`; noise determinism and CPU and
   GPU parity; slant range; two sensors.
+- As built: `Private/Tests/IRFunctionalTests.cpp`, five tests. The scene is engine cube
+  panels with custom stencil values, a test profile of eight classes whose offsets fall in
+  different 16-bit float bands, and sensors at the origin with a 90° field of view and no
+  noise unless the test sets it. A panel covering the top-right quarter of the view has its
+  edges on the image centre lines, which are pixel and detector boundaries at every `k`, so
+  every pixel and detector has one exact expected value; that scene also checks the image
+  orientation (+Y right, +Z up). Expected values come from the C++ mirrors in `IRMath.h`
+  and the CPU's 16-bit float conversion. The environment's `SetAmbientTemp` and
+  `SetScenarioProfile` now apply at once during play, because the test world does not tick.
+- Found while designing the determinism check, from the engine source: the capture ran the
+  project's anti-aliasing. The capture now disables it (`design.md` section 2.2). Expected
+  from the source: TSR jitter, changing between captures. Measured in the drift check (the
+  line removed, 3 of 38 failing): a deterministic blend of the stage 1 output at edges
+  (class 0.1 and 1.9 either side of a class 0 to 2 edge; ranges at the image border off by up
+  to 0.13 m), failing `MeanUnderK`, the parity check of `Noise`, and `SlantRange`; the
+  identical-frames check passed. So the anti-aliasing that ran was a post-process filter
+  (FXAA), not a temporal method. The noise test still requires identical frames, which
+  guards against any future jitter.
+- First run (34 of 36 passed): `ClassMapping` found that the only negative class offset
+  read as 0, because the engine clamps a material's emissive output at zero unless the
+  material allows negative emissive colour. This affected every colder-than-ambient class
+  since Phase 2 (water in the forest profile) and the dark half of the luminance fallback.
+  Fixed in `M_IRSignal` and checked by `InfraredSensor.Assets.SignalMaterial`.
+  `SlantRange` found the GPU range about 0.05% short of the C++ mirror at 10 m, just over one
+  16-bit step at the edges of the view. The tests now log the measured ratio, and `FarRange`
+  was added to check ranges up to 20 km.
+- Second run (36 of 37 passed): `FarRange` measured ratios of 0.99963 (50 m), 0.99898
+  (600 m), 0.99776 (2 km), and 0.97998 (20 km). They fit two effects. The engine decodes
+  scene depth as `D / (1 + 1e-8 * D)` (`CreateInvDeviceZToWorldZTransform`, an epsilon that
+  avoids a division by zero for the sky), a loss that grows with distance; stage 1 now undoes
+  it (`IR_SceneDepthFromEngine`, mirrored and unit-tested in `FIRGeometry`). The rest, about
+  half a 16-bit step at every distance, is the write to the 16-bit target rounding toward
+  zero; the range tolerance is one step plus 0.02% (`design.md` section 3.1).
 
 Verify: all pass; the parity test fails if `IRCommon.ush` is changed without
 `IRMath.h` (checked once, then reverted); gate duration with the functional tests.
@@ -176,6 +217,6 @@ baselines across commits (`backlog.md`); recording and the asynchronous read-bac
 | Checkpoint | Status |
 | --- | --- |
 | 1. Gate script, engine discovery, build and unit-test steps | Done (durations recorded at sign-off) |
-| 2. Load-and-assert asset tests | Implemented; awaiting build and verification |
-| 3. GPU functional tests | Planned |
+| 2. Load-and-assert asset tests | Done |
+| 3. GPU functional tests | Implemented; awaiting build and verification |
 | 4. Documentation and sign-off | Planned |

@@ -248,6 +248,16 @@ public:
 		return bRenderEveryTick;
 	}
 
+	/**
+	 * Renders one sensor frame now for FrameIndex, which seeds the noise, whatever the simulation
+	 * clock says (docs/design.md section 5.1). Used by the functional tests now and by the
+	 * recorder in Phase 5. The frame is queued on the render thread like a clock-driven one;
+	 * reading a target back waits for it. Does not change which frame the clock-driven tick
+	 * renders next. Returns false, and renders nothing, before BeginPlay or without a signal
+	 * material.
+	 */
+	bool RenderFrameNow(int64 FrameIndex);
+
 	/** Display output: palette applied, detector resolution. Null before BeginPlay. */
 	UFUNCTION(BlueprintPure, Category = "IR Sensor|Output")
 	UTextureRenderTarget2D* GetDisplayTarget() const
@@ -425,6 +435,9 @@ private:
 
 	void CreateCapture();
 	void EnsureTargets();
+
+	/** Brings the targets, field of view, and capture configuration up to date before a frame. */
+	void PrepareCapture();
 	void ApplyCaptureConfiguration();
 	void CreateMaterialInstances();
 	AIRThermalEnvironment* ResolveEnvironment();

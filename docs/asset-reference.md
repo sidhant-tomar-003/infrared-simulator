@@ -38,6 +38,11 @@ preview.
 
 - Material Domain: Post Process. Blendable Location: Replacing the Tonemapper. Output
   Alpha: off.
+- Allow Negative Emissive Color: on (Material details, Advanced). The signal carries offsets
+  from ambient, which are negative for anything colder (water, or a dark pixel in the
+  luminance fallback). Without this setting the engine clamps the emissive output at zero,
+  so those pixels read as ambient with no warning (found by the Phase 4 functional test
+  `ClassMapping`).
 - A single Custom node, output connected to Emissive Color:
   - Output Type: CMOT Float 3.
   - Include File Paths: `/Plugin/InfraredSensor/IRSignal.ush`.
@@ -296,7 +301,7 @@ the material lacks; an unexpected one is stale or misnamed.
 | --- | --- |
 | `DefaultPaths` | Every asset the C++ references by default loads with the expected type (the three pipeline materials, `MPC_IRWorld`, both DataTables, the mapping context and six input actions); the plugin settings point at `DT_SensorPresets`. |
 | `WorldCollection` | `MPC_IRWorld` has exactly the world scalars (section 1) and no vector parameters. |
-| `SignalMaterial` | `M_IRSignal`: domain Post Process; blendable location Replacing the Tonemapper; exactly the parameters of section 2.1; one Custom node, including `/Plugin/InfraredSensor/IRSignal.ush` through Include File Paths with no `#include` in its code; no collection reference. |
+| `SignalMaterial` | `M_IRSignal`: domain Post Process; blendable location Replacing the Tonemapper; Allow Negative Emissive Color on; exactly the parameters of section 2.1; one Custom node, including `/Plugin/InfraredSensor/IRSignal.ush` through Include File Paths with no `#include` in its code; no collection reference. |
 | `SensorStageMaterial` | `M_IRSensorStage`: domain Surface; Unlit only; Opaque; exactly the parameters of section 2.2; one Custom node including `IRSensor.ush`; references `MPC_IRWorld` and no other collection. |
 | `DisplayMaterial` | `M_IRDisplayUI`: domain User Interface; Opaque; exactly `Display` and `NearestFilter`; one Custom node including `IRDisplay.ush`. |
 | `DisplayWidget` | `WBP_IRDisplay` derives from `UIRDisplayWidget` and contains an Image named `SensorImage`. |

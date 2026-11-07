@@ -161,13 +161,7 @@ void UIRSensorComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		return;
 	}
 
-	EnsureTargets();
-	Capture->FOVAngle = GetEffectiveFOV();
-
-	if (!AppliedTrim.IsSet() || AppliedTrim.GetValue() != bTrimCapture)
-	{
-		ApplyCaptureConfiguration();
-	}
+	PrepareCapture();
 
 	// Render only when this sensor's frame index advances; otherwise hold the last frame.
 	const UIRSimClockSubsystem* Clock = GetWorld() ? GetWorld()->GetSubsystem<UIRSimClockSubsystem>() : nullptr;
@@ -177,6 +171,30 @@ void UIRSensorComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		RenderSensorFrame(FrameIndex);
 		LastFrameIndex = FrameIndex;
 	}
+}
+
+void UIRSensorComponent::PrepareCapture()
+{
+	EnsureTargets();
+	Capture->FOVAngle = GetEffectiveFOV();
+
+	if (!AppliedTrim.IsSet() || AppliedTrim.GetValue() != bTrimCapture)
+	{
+		ApplyCaptureConfiguration();
+	}
+}
+
+bool UIRSensorComponent::RenderFrameNow(int64 FrameIndex)
+{
+	if (!Capture || !SignalMID)
+	{
+		UE_LOG(LogInfraredSensor, Warning, TEXT("%s: RenderFrameNow needs a sensor that has begun play and has a signal material; nothing rendered."), *GetReadableName());
+		return false;
+	}
+
+	PrepareCapture();
+	RenderSensorFrame(FrameIndex);
+	return true;
 }
 
 #if WITH_EDITOR
@@ -499,6 +517,12 @@ void UIRSensorComponent::ApplyCaptureConfiguration()
 		UntrimmedShowFlags = Capture->ShowFlags;
 	}
 	Capture->ShowFlags = UntrimmedShowFlags.GetValue();
+
+	// No anti-aliasing in either configuration (docs/design.md section 2.2). With it, the capture
+	// filters the stage 1 output after M_IRSignal has written it, blending class IDs, offsets,
+	// and ranges between neighbouring pixels at edges (measured: class 0.1 and 1.9 either side
+	// of a class 0 to 2 edge). A temporal method would also jitter the projection per capture.
+	Capture->ShowFlags.SetAntiAliasing(false);
 
 	if (bTrimCapture)
 	{

@@ -7,6 +7,20 @@
 
 #pragma once
 
+// True depth in centimetres from the engine's scene depth, which the engine decodes with a
+// 1e-8 epsilon (D / (1 + 1e-8 * D), 2% short at 20 km). Mirrors
+// FIRGeometry::SceneDepthFromEngine in IRMath.h; 6000000 cm is FIRGeometry::MaxRangeMeters.
+float IR_SceneDepthFromEngine(float EngineDepthCm)
+{
+	const float MaxDepthCm = 6000000.0f;
+	if (!(EngineDepthCm > 0.0f))
+	{
+		return MaxDepthCm;
+	}
+	float InvDepth = 1.0f / EngineDepthCm - 1.0e-8f;
+	return (InvDepth > 1.0f / MaxDepthCm) ? 1.0f / InvDepth : MaxDepthCm;
+}
+
 // Slant range in metres from scene depth (cm along the view axis). Mirrors
 // FIRGeometry::SlantRangeMeters in IRMath.h; 60000 is FIRGeometry::MaxRangeMeters.
 float IR_SlantRangeMeters(float SceneDepthCm, float2 Ndc, float2 TanHalfFov)
@@ -54,7 +68,7 @@ float3 IRSignal(float3 SceneColor, float Stencil, float SceneDepthCm, float2 Vie
 	}
 
 	float2 Ndc = ViewportUV * 2.0f - 1.0f;
-	float Range = IR_SlantRangeMeters(SceneDepthCm, Ndc, TanHalfFov);
+	float Range = IR_SlantRangeMeters(IR_SceneDepthFromEngine(SceneDepthCm), Ndc, TanHalfFov);
 
 	return float3(DeltaT, ClassId, Range);
 }
