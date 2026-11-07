@@ -57,13 +57,14 @@ Because `core.hooksPath` bypasses the stock hooks `git lfs install` writes into
 - **`pre-push` (Phase 4, engine-backed; `scripts/ci/engine_gate.sh`)**: the main local
   gate, run when the pushed commits change engine-relevant files (documentation-only pushes
   skip it), and refusing when the working tree differs from what is pushed
-  (`standards.md`, "Engine-backed gate"). Using the locally
-  installed engine it (1) compiles the editor target (the build must succeed), (2) runs
-  the unit tests, and (3) runs the load-and-assert asset tests that confirm the binary
-  assets are consistent with their committed text values (Material Parameter Collection
-  names, material domain, blendable location and references, and each scenario and
-  sensor-preset DataTable against its source CSV; see `asset-reference.md` section 9). It catches build breaks and binary/text drift before a push
-  reaches a pull request, and is the interim engine-backed gate until a self-hosted runner
+  (`standards.md`, "Engine-backed gate"). Using the locally installed engine it
+  (1) compiles the editor target (the build must succeed), (2) runs the unit tests,
+  (3) runs the load-and-assert asset tests that check the binary assets against the names
+  in `IRContent.h` and the committed CSVs (`asset-reference.md` section 9), and (4) runs the
+  GPU functional tests, which render sensor frames and compare them with the C++ mirrors
+  of the shaders (`design.md` section 14). It catches build breaks, binary/text drift, and
+  wrong sensor output before a push reaches a pull request, in about a minute on the
+  reference machine, and is the interim engine-backed gate until a self-hosted runner
   exists. The compile step also enforces Unreal naming prefixes on reflected types via
   the Unreal Header Tool. The engine is located from the project's engine association,
   with an exported `UE_ROOT` as an optional override (`design.md` section 8.2).
@@ -83,9 +84,10 @@ required set once a self-hosted runner exists.
 
 - A self-hosted GitHub Actions runner with UE 5.5 compiles the editor target and runs
   the automation tests headless, for example:
-  `UnrealEditor-Cmd <project> -ExecCmds="Automation RunTests InfraredSensor;Quit" -unattended -nop4`
-  reported as a required status check. Added when a dedicated always-available runner
-  exists.
+  `UnrealEditor-Cmd <project> -ExecCmds="Automation RunTests InfraredSensor;Quit" -unattended -nop4 -RenderOffscreen`
+  reported as a required status check (the command `engine_gate.sh test` runs). The
+  runner needs a GPU, because the functional tests render (they are left out under
+  `-nullrhi`). Added when a dedicated always-available runner exists.
 
 ## Cost
 
@@ -100,7 +102,8 @@ required set once a self-hosted runner exists.
 
 - `.github/workflows/ci.yml` (fast checks).
 - `.clang-format`, `.editorconfig`, `.ecrc`, `.markdownlint-cli2.yaml`.
-- `scripts/ci/` shared check scripts (clang-format, LFS integrity, conventional commit).
+- `scripts/ci/` shared check scripts (clang-format, LFS integrity, conventional commit) and
+  the engine-backed gate (`engine_gate.sh`).
 - `scripts/hooks/` version-controlled hooks, enabled with `core.hooksPath`.
 - `standards.md` (conventions and the per-check reference).
 - Branch protection configured on the remote (deferred; see section 3).
@@ -147,3 +150,6 @@ required set once a self-hosted runner exists.
   clean checkout of the pushed commit was rejected as too slow (full rebuild and LFS
   download per push). The GPU functional tests run in the gate within a budget of about 5
   minutes per warm run (`phase-4-plan.md`).
+- **2026-11-08** Phase 4 signed off (`phase-4-plan.md` section 7). A warm gate run measured
+  about a minute with all 38 tests, so the functional tests stay in every gate run. When the
+  gate fails it prints each failing test with its first errors.

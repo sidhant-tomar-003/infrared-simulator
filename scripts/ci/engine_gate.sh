@@ -228,6 +228,31 @@ report_field() {
   sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$2" | head -n 1
 }
 
+# Prints each failed test with its first few errors, taken from the test's event block in the
+# editor log (BeginEvents ... EndEvents), so every failing test shows on the console rather than
+# only the first. Falls back to the first error lines when the log has no failed-test lines.
+print_failures() {
+  local test_log="$1" per_test=5 paths path escaped errors count
+  paths="$(grep -oE 'Result=\{Fail(ed)?\} Name=\{[^}]*\} Path=\{[^}]*\}' "$test_log" 2>/dev/null |
+    sed -E 's/.*Path=\{([^}]*)\}/\1/' | sort -u)" || true
+  if [ -z "$paths" ]; then
+    grep -E 'Error: |Fatal error' "$test_log" 2>/dev/null | head -n 20 >&2 || true
+    return 0
+  fi
+  while IFS= read -r path; do
+    escaped="${path//./\\.}"
+    errors="$(sed -n "/BeginEvents: ${escaped}[[:space:]]*\$/,/EndEvents: ${escaped}[[:space:]]*\$/p" "$test_log" |
+      grep 'LogAutomationController: Error: ' |
+      sed -E 's/^.*LogAutomationController: Error: //; s/ \[[A-Za-z]:[^]]*\][[:space:]]*$//')" || true
+    count="$(printf '%s\n' "$errors" | grep -c . || true)"
+    printf '[engine-gate] FAILED test %s (%s errors)\n' "$path" "$count" >&2
+    printf '%s\n' "$errors" | head -n "$per_test" | sed 's/^/    /' >&2 || true
+    if [ "$count" -gt "$per_test" ]; then
+      printf '    ... %d more in the log\n' $((count - per_test)) >&2
+    fi
+  done <<<"$paths"
+}
+
 step_test() {
   local filter="${1:-InfraredSensor}"
   shift || true
@@ -259,7 +284,7 @@ step_test() {
   local passed=$(( ${succeeded:-0} + ${warned:-0} ))
   log "test: $passed passed (${warned:-0} with warnings), ${failed:-0} failed, ${not_run:-0} not run ($((SECONDS - start)) s)"
   if [ "${failed:-0}" -ne 0 ] || [ "${not_run:-0}" -ne 0 ] || [ "$passed" -eq 0 ]; then
-    grep -E 'Test Completed\. Result=\{(Fail|Failed)\}|Error: ' "$run_dir/test.log" 2>/dev/null | head -n 20 >&2 || true
+    print_failures "$run_dir/test.log"
     fail "test (report: $report)."
   fi
   if [ "$status" -ne 0 ]; then

@@ -347,7 +347,7 @@ the verification gate moved to Phases 4 and 6.
 - Housekeeping: 640×512 default, scenario DataTable rename to the `DT_` convention, removal
   of the shared render-target asset.
 
-### Phase 4: Engine-backed verification gate
+### Phase 4: Engine-backed verification gate (complete)
 
 The `pre-push` gate: compile the editor target, run the unit tests, the load-and-assert
 asset tests, and the GPU functional tests, whenever the pushed commits change

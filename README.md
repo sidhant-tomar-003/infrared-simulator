@@ -24,11 +24,20 @@ forest for wildfire detection, wildlife spotting, and similar tasks.
 
 ## Status
 
-Phases 1 (capture and IR rendering), 2 (stencil-class provider and forest profile), and 3
+Phases 1 (capture and IR rendering), 2 (stencil-class provider and forest profile), 3
 (two-stage pipeline, sensor component and world environment, runtime control, presets, and
-benchmark) are complete; the Phase 3 sign-off is in `docs/phase-3-plan.md` section 6.
-Phase 4 (the engine-backed verification gate) is next. The roadmap is in
-`docs/requirements.md` section 5.
+benchmark), and 4 (the engine-backed verification gate: build, unit, asset, and GPU
+functional tests on every push that changes engine files) are complete; the sign-offs are
+in `docs/phase-3-plan.md` section 6 and `docs/phase-4-plan.md` section 7. Phase 5
+(recording and replay) is next. The roadmap is in `docs/requirements.md` section 5.
+
+## Building and testing
+
+`scripts/ci/engine_gate.sh build` compiles the editor target and `scripts/ci/engine_gate.sh
+test` runs all automation tests, with the engine found from the project's engine
+association (run from Git Bash on Windows). Enable the git hooks once per clone with
+`git config core.hooksPath scripts/hooks`; the `pre-push` hook then runs both on every push
+that changes engine files. Details: `docs/standards.md`, "Engine-backed gate".
 
 ## Using the plugin
 
@@ -51,6 +60,7 @@ with stencil), as set in this project's `Config/DefaultEngine.ini`.
 - `docs/design.md` - architecture, the thermal and sensor model, recording, parameters, performance, plugin layout.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes (historical).
 - `docs/phase-3-plan.md` - Phase 3 checkpoint plan and status.
+- `docs/phase-4-plan.md` - Phase 4 checkpoint plan, as-built notes, and sign-off.
 - `docs/ci-plan.md` - CI/CD plan.
 - `docs/standards.md` - coding, commit, LFS, and CI conventions and the per-check reference.
 - `docs/asset-reference.md` - as-built configuration of the binary assets.

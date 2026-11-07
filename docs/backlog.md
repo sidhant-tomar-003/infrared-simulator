@@ -71,6 +71,13 @@ sensor does not use. Phase 4 turned anti-aliasing off in the capture (`design.md
 2.2); the Phase 3 figures include its cost, which for FXAA at these sizes is expected to be
 small, and a re-run of both sweeps would show it.
 
+## Gate start-up time
+
+A warm gate run takes about a minute (`phase-4-plan.md` section 7), of which about 30 s
+pass in the editor's automation framework between queuing the tests and starting the first
+one, with nothing logged. The tests themselves take about 2 s. Finding what the framework
+waits for (its search for test workers is a candidate) could halve the gate's duration.
+
 ## Video memory including scene textures
 
 The benchmark's `texture_mb` comes from the RHI texture statistics, which leave out the

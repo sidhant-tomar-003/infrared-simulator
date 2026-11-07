@@ -1038,7 +1038,9 @@ automation tests (NFR-8).
   targets, neither disturbs the other, and both follow an ambient change.
 - **Benchmark** (section 10.3): performance figures for NFR-3.
 - **Gate.** The engine-backed `pre-push` gate (Phase 4, `ci-plan.md` section 2) compiles the
-  editor target and runs the unit, load-and-assert, and functional tests.
+  editor target and runs the unit, load-and-assert, and functional tests, in about a minute
+  on the reference machine (`phase-4-plan.md` section 7). The functional tests are flagged
+  `NonNullRHI`: a run with `-nullrhi` leaves them out, so the gate always renders.
 
 ## 15. Decisions log
 

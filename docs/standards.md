@@ -187,7 +187,7 @@ Edge behaviors:
 
 ## Worked example: a C++ file plus a binary-asset edit
 
-Scenario: a new `.cpp`/`.h` is added, and `M_IRSignal` or `MPC_IRSensor` is re-saved
+Scenario: a new `.cpp`/`.h` is added, and `M_IRSignal` or `MPC_IRWorld` is re-saved
 after changing material or parameter-collection properties (Git LFS replaces the `.uasset`
 with a new pointer).
 
@@ -211,10 +211,12 @@ Not verified by the engine-free checks, and covered by the engine-backed `pre-pu
 - Unreal naming prefixes on new reflected types (`UCLASS`/`USTRUCT`) are checked by the
   Unreal Header Tool during that build.
 - The unit tests (`InfraredSensor.*`) run.
-- The `.uasset` is validated by CI only as a well-formed pointer. Its contents (a property
-  change that breaks a parameter binding, or drift from the committed text values in
-  `asset-reference.md`) are checked by the load-and-assert asset tests in the gate (Phase 4,
-  checkpoint 2).
+- The `.uasset` is validated by CI only as a well-formed pointer. Its contents (a renamed
+  parameter, a changed material setting, or drift from the committed text values in
+  `asset-reference.md`) are checked by the load-and-assert asset tests in the gate.
+- The GPU functional tests render sensor frames, so a material change that alters the
+  output (a wrong setting, a shader that no longer matches its C++ mirror) fails the push
+  even when every name is right.
 
 The engine-free layer gates form: formatting, LFS integrity, whitespace, pull-request
 naming, and documentation. The engine-backed gate verifies that the code builds and the
@@ -266,7 +268,12 @@ Behaviour:
   nothing holding the build lock.
 - **Results.** One line per step on the console. Each run's build log, editor log, and
   automation report (`report/index.json`) are in `Saved/IRGate/<time>/`. The test step
-  fails on any failed or not-run test, or when no test ran.
+  fails on any failed or not-run test, or when no test ran, and then prints each failing
+  test with its first five errors and the number of further errors.
+- **Duration.** About a minute for a warm run on the reference machine: an incremental
+  build, about 13 s of editor start-up, about 30 s of automation start-up, and about 2 s
+  for the tests. The first run after a shader change recompiles the stage materials and
+  takes about two minutes. Figures: `phase-4-plan.md` section 7.
 - **Requirements.** Bash, git, sed, and grep (Git for Windows provides them), and on
   Windows `reg` and PowerShell. No Python or other tools.
 - **Which bash.** On Windows, run it from Git Bash. From PowerShell, Git's bash is found
@@ -277,8 +284,15 @@ Behaviour:
   the Windows engine; the script detects it and says so. The git hooks always use Git for
   Windows' bash.
 
-Resolving a failure: open the log the failure line names. A build failure shows the
-compiler errors first; a test failure lists the failing tests.
+Resolving a failure: a build failure shows the compiler errors in the build output and in
+`build.log`. A test failure prints each failing test and its first errors; the rest are in
+`test.log` between `BeginEvents: <test>` and `EndEvents: <test>`. By test group:
+
+| Tests | What they verify | Resolving a failure |
+| --- | --- | --- |
+| `InfraredSensor.Assets.*` | Each binary asset against the names in `IRContent.h` and the committed CSVs (`asset-reference.md` section 9) | The error names the asset, the item, and both values. Fix the asset (re-save, or re-import the CSV); when the change is intended, change `IRContent.h` (or the CSV) and `asset-reference.md` with it. |
+| `InfraredSensor.Functional.*` | Rendered sensor output against the C++ mirrors in `IRMath.h` (`design.md` section 14); needs a GPU | The error gives the pixel, the measured value, and the expected one. A shader and its C++ mirror must change together. A whole frame of plausible but wrong values points at a material setting or at a material that failed to compile and fell back to the engine default (search `test.log` for `LogShaderCompilers` and `LogMaterial` errors). |
+| Other `InfraredSensor.*` | Unit tests of the C++ (math, clock, presets, setters, scenario packing) | The error names the check and both values. |
 
 A build that repeats `UbaSessionServer - Delaying N processes from spawning due to memory
 pressure` is waiting, without a time limit, for the system's committed memory to fall below

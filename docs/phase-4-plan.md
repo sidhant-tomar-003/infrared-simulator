@@ -216,7 +216,57 @@ baselines across commits (`backlog.md`); recording and the asynchronous read-bac
 
 | Checkpoint | Status |
 | --- | --- |
-| 1. Gate script, engine discovery, build and unit-test steps | Done (durations recorded at sign-off) |
+| 1. Gate script, engine discovery, build and unit-test steps | Done |
 | 2. Load-and-assert asset tests | Done |
-| 3. GPU functional tests | Implemented; awaiting build and verification |
-| 4. Documentation and sign-off | Planned |
+| 3. GPU functional tests | Done |
+| 4. Documentation and sign-off | Done (section 7) |
+
+## 7. Phase 4 sign-off (2026-11-08)
+
+Acceptance criteria from `requirements.md` section 4.4, each with its evidence:
+
+| Criterion | Evidence | Result |
+| --- | --- | --- |
+| A push that changes engine-relevant files is blocked by a compile error, a failing unit test, asset drift, or a failing GPU functional test | Checkpoint 1: pushes of a deliberate compile error and of a deliberately failing unit test were refused. The test step fails on any failed test whatever its group, and `pre-push` runs that step unchanged: the checkpoint 2 drift checks (a CSV edited without re-import, a renamed material parameter, a wrong asset path) and the checkpoint 3 drift checks (a changed constant in `IRCommon.ush`, anti-aliasing re-enabled) each failed it | Met |
+| A push from a clean tree passes, with the engine located without any committed machine-specific path | Every Phase 4 push since checkpoint 1, the latest `ab50d01` (gate run `20261108-011510`); the engine was found from `EngineAssociation` through the registry, with no `UE_ROOT` | Met |
+| The gate refuses, listing the files, with uncommitted or untracked engine-relevant changes or a pushed commit other than the one checked out, and stops before building when the editor has the project open | Checkpoint 1 verification: each refusal lists the files or names the commits; the editor-open guard, and the running-build guard added in checkpoint 1, name the process IDs | Met |
+| A documentation-only push runs the engine-free checks only | Checkpoint 1 verification: the gate reports a skip | Met |
+| The deferred Phase 3 checks pass as functional tests: signal precision, the mean under `k`, and GPU determinism | `InfraredSensor.Functional.ClassMapping` (precision), `MeanUnderK`, and `Noise` (the same frame twice is identical; CPU and GPU noise parity) | Met |
+
+NFR-9 (every push that changes engine-relevant files passes the gate) is met by the
+`pre-push` hook as above; `git push --no-verify` remains the deliberate bypass.
+
+Gate durations on the reference machine (RTX 4060 Laptop GPU, warm derived-data cache),
+from the run logs in `Saved/IRGate/`:
+
+| Run | Build | Test step | Total |
+| --- | --- | --- | --- |
+| Push of `ab50d01`, 38 tests including the 7 functional tests (`20261108-011510`) | 12.7 s (incremental) | 47 s: editor start-up 13 s, automation start-up 30 s, the 38 tests 2.1 s, exit | about 61 s |
+| Push of checkpoint 2, 31 tests (`20261103-163540`) | 0.6 s (up to date) | 38 s | about 40 s |
+| Checkpoint 1, 21 tests, full plugin compile (`20261102-000758`) | 46 s | 43 s | about 90 s |
+| First test run after shaders changed (`20261107-231320`) | | 132 s (stage materials recompiled) | |
+
+A warm gate run takes about a minute, within the 5-minute budget, so the functional tests
+stay in every run that runs the engine steps (section 2). The functional tests add about
+1 s; the automation framework's start-up between queuing the tests and running the first
+one is the largest fixed cost (`backlog.md`).
+
+Defects found by the gate during Phase 4, each fixed with a check that keeps it fixed:
+
+- `IMC_IRSensorDefault` had the Level keys swapped (`InfraredSensor.Assets.InputMappingContext`).
+- The shader path was mapped after the materials loaded, so each dropped its include from
+  its cached data and `.ush` edits stopped invalidating its shaders (found in the gate's
+  editor log; the material tests check the cached include).
+- `M_IRSignal` clamped its output at zero, so classes colder than ambient read as ambient
+  (`ClassMapping`, `InfraredSensor.Assets.SignalMaterial`).
+- The capture's anti-aliasing blended class IDs, offsets, and ranges at edges (`MeanUnderK`,
+  `Noise`, `SlantRange`).
+- The engine's depth decode made ranges 2% short at 20 km (`FarRange`,
+  `InfraredSensor.Geometry.EngineDepth`).
+
+Carried forward:
+
+- The self-hosted runner that moves the gate into CI (`ci-plan.md` section 4).
+- `backlog.md`: the untrimmed capture cost change (now also without anti-aliasing), video
+  memory including scene textures, and the gate's automation start-up time.
+- The Phase 5 items carried from Phase 3 (`phase-3-plan.md` section 6).
