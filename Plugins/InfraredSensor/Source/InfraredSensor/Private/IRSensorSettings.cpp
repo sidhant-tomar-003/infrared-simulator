@@ -1,5 +1,6 @@
 #include "IRSensorSettings.h"
 #include "IRContent.h"
+#include "IREncoding.h"
 
 #include "Engine/DataTable.h"
 #include "Misc/Paths.h"
@@ -9,6 +10,23 @@ UIRSensorSettings::UIRSensorSettings()
 	CategoryName = TEXT("Plugins");
 	SectionName = TEXT("IR Sensor");
 	SensorPresetTable = TSoftObjectPtr<UDataTable>(FSoftObjectPath(FIRAssetPaths::SensorPresets));
+	CustomEncodeArguments = FIREncoding::PresetArguments(EIREncodePreset::H264);
+}
+
+FString UIRSensorSettings::GetEncodeArguments() const
+{
+	return EncodePreset == EIREncodePreset::Custom ? CustomEncodeArguments : FIREncoding::PresetArguments(EncodePreset);
+}
+
+FString UIRSensorSettings::GetEncodeExtension() const
+{
+	if (EncodePreset != EIREncodePreset::Custom)
+	{
+		return FIREncoding::PresetExtension(EncodePreset);
+	}
+	FString Extension = CustomEncodeExtension.TrimStartAndEnd();
+	Extension.RemoveFromStart(TEXT("."));
+	return Extension.IsEmpty() ? FString(TEXT("mp4")) : Extension;
 }
 
 int64 UIRSensorSettings::GetMaxRenderPixels() const

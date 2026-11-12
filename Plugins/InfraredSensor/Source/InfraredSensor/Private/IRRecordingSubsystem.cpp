@@ -2,6 +2,7 @@
 #include "InfraredSensorModule.h"
 #include "IRBenchmarkSubsystem.h"
 #include "IRDiskSink.h"
+#include "IREncoding.h"
 #include "IRFixedStepTimeStep.h"
 #include "IRSensorComponent.h"
 #include "IRSensorSettings.h"
@@ -128,6 +129,7 @@ bool UIRRecordingSubsystem::StartRecording(const FIRRecordOptions& Options)
 	RecordSource = Options.Sequence ? Options.Sequence->GetPathName() : FString();
 	RecordLabel = !Options.Label.IsEmpty() ? Options.Label : (Options.Sequence ? Options.Sequence->GetName() : FString(TEXT("Record")));
 	RecordOutputRoot = Options.OutputRoot;
+	bRecordEncode = Options.bEncode;
 
 	RecordSensors.Reset();
 	SavedSupersampleFactors.Reset();
@@ -321,6 +323,16 @@ void UIRRecordingSubsystem::FinishRecording(bool bComplete)
 	RecordSequence = nullptr;
 
 	UE_LOG(LogInfraredSensor, Display, TEXT("IR.Record: %s%s%s"), bComplete ? TEXT("complete") : TEXT("stopped"), LastRecordingFolder.IsEmpty() ? TEXT("; nothing written") : TEXT(", in "), *LastRecordingFolder);
+	// Encoding runs in the background and adds its outcome to the manifest when done.
+	int64 FramesWritten = 0;
+	for (const FIRSensorRecordingSummary& Sensor : LastRecordingSummary.Sensors)
+	{
+		FramesWritten += Sensor.FramesWritten;
+	}
+	if (bRecordEncode && FramesWritten > 0)
+	{
+		FIREncoding::EncodeSessionAsync(LastRecordingFolder);
+	}
 	OnRecordingFinished.Broadcast(LastRecordingFolder, bComplete);
 }
 
@@ -465,7 +477,7 @@ ULevelSequence* LoadSequence(const FString& Text)
 	return LoadObject<ULevelSequence>(nullptr, *Path);
 }
 
-constexpr const TCHAR* RecordUsage = TEXT("IR.Record [<Sequence>] [Frames=N] [Rate=Hz] [Fidelity=Preview|Standard|Reference|Custom] [BeautyView=0|1] [Warmup=N] [Label=Name] | Stop");
+constexpr const TCHAR* RecordUsage = TEXT("IR.Record [<Sequence>] [Frames=N] [Rate=Hz] [Fidelity=Preview|Standard|Reference|Custom] [BeautyView=0|1] [Warmup=N] [Label=Name] [Encode=0|1] | Stop");
 
 /** IR.Record: starts a render-mode recording, IR.Record Stop ends one early, no argument reports. */
 void HandleRecordCommand(const TArray<FString>& Args, UWorld* World)
@@ -525,6 +537,10 @@ void HandleRecordCommand(const TArray<FString>& Args, UWorld* World)
 		{
 			Options.bBeautyView = FCString::Atoi(*Value) != 0;
 		}
+		else if (Key.Equals(TEXT("Encode"), ESearchCase::IgnoreCase))
+		{
+			Options.bEncode = FCString::Atoi(*Value) != 0;
+		}
 		else if (Key.Equals(TEXT("Label"), ESearchCase::IgnoreCase))
 		{
 			Options.Label = Value;
@@ -555,6 +571,6 @@ FAutoConsoleCommandWithWorldAndArgs CaptureCommand(
 
 FAutoConsoleCommandWithWorldAndArgs RecordCommand(
 	TEXT("IR.Record"),
-	TEXT("IR.Record [<Sequence>] [Frames=N] [Rate=Hz] [Fidelity=...] [BeautyView=0|1] [Warmup=N] [Label=Name] | Stop: render every IR sensor in the play world to disk in fixed-step time, driven by a level sequence or for N frames."),
+	TEXT("IR.Record [<Sequence>] [Frames=N] [Rate=Hz] [Fidelity=...] [BeautyView=0|1] [Warmup=N] [Label=Name] [Encode=0|1] | Stop: render every IR sensor in the play world to disk in fixed-step time, driven by a level sequence or for N frames, then encode the display sequences."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&HandleRecordCommand));
 } // namespace IRRecordingSubsystemPrivate

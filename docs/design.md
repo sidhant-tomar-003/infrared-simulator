@@ -64,9 +64,10 @@ palette applied. The two-stage split removes these limits.
 | `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4; disk sink, Phase 5 checkpoint 2) |
 | `UIRRecordingSubsystem` | World subsystem | Owns and ticks the running recording session. Render mode (`IR.Record`, `StartRecording`): fixed-step time, fidelity, beauty view, warm-up, sequence playback, restore. Live capture (`IR.Capture`). | Built (live capture, Phase 5 checkpoint 2; render mode, checkpoint 3); encoding checkpoint 4 |
 | `FIRRecordingFormat` (`IRRecordingFormat.h`) | Pure helper | Recording file names, `frames.csv`, the 8-bit display value, `manifest.json`. | Built (Phase 5, checkpoint 2) |
+| `FIREncoding` (`IREncoding.h`) | Helper | Encoder presets, argument expansion, frame lists from `frames.csv`, finding the encoder, the manifest's encoding fields; runs the encoder in the background (`IR.Encode`). | Built (Phase 5, checkpoint 5) |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow`, `EIRPalette`, `EIRFidelity` (`IRSensorTypes.h`) | Struct, enums | Sensor preset rows; palette; fidelity presets. | Built (Phase 3, checkpoint 5A) |
-| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A; recording, Phase 5 checkpoint 2); local settings Phase 5 checkpoint 5 |
+| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A; recording, Phase 5 checkpoint 2; encoding and local settings, Phase 5 checkpoint 5) |
 | `FInfraredSensorMath` | Struct | FOV, grade, and palette math, unit-tested. | Built (Phase 1) |
 | `FIRNoise`, `FIRTiming`, `FIRSampling`, `FIRGeometry`, `FIRDisplay`, `FIRParamRange` (`IRMath.h`) | Structs | Noise hash and Gaussian, frame index, detector integration blocks and render-pixel cap, slant range, interim display mapping, parameter clamping. Mirrored by `IRCommon.ush`, `IRSignal.ush`, and `IRSensor.ush`, unit-tested. | Built (Phase 3, checkpoints 1 and 3) |
 
@@ -683,16 +684,50 @@ pose, a parameter snapshot, and the stage 2 targets.
   actor, parameters at the start (preset, detector, `k`, rate, field of view, provider,
   profile, ambient, NETD, gain, level, span, palette, seed, trim), frames written and
   dropped, and first and last frame; then the totals, the wall-clock duration, and the
-  throughput in frames per wall-clock second (NFR-3's recording figure).
+  throughput in frames per wall-clock second (NFR-3's recording figure). Encoding
+  (section 6.5) adds, when it finishes, an `encoder` object (`executable`, `preset`) and per
+  sensor an `encoding` object (`status`, `output`, `arguments`, `exit_code`, `seconds`,
+  `message`).
 
 ### 6.5 Encoding
 
-After a recording, the recorder runs the encoder executable from the local settings
-(default `ffmpeg`, resolved on `PATH`) with the argument template from the shared settings,
-for example
-`-framerate {rate} -i display/{sensor}_%06d.png -c:v libx264 -crf 18 -pix_fmt yuv420p {sensor}.mp4`.
-A lossless template (for example `-c:v ffv1`) is available. Radiometric frames are never
-encoded lossily.
+Status: Built (Phase 5, checkpoint 5), in `FIREncoding` (`IREncoding.h`).
+
+When a render-mode recording ends with frames written, each sensor's display sequence is
+encoded to video in the background, so play continues and the encoder may outlive the play
+session. `FIRRecordOptions::bEncode` (console `Encode=0`) turns it off for one recording;
+`IR.Encode [<SessionFolder>]` encodes a session again with the current settings (no
+argument: the newest session under the output root; also live captures). Radiometric
+frames are never encoded.
+
+- **Encoder.** `UIRSensorLocalSettings::EncoderExecutable` (default `ffmpeg`): a full
+  path, or a bare name looked up in the directories of `PATH` (with `.exe` added when the
+  name has no extension). When none is found the recording keeps its image sequences, a
+  warning names the setting, and the manifest records `no-encoder`.
+- **Arguments.** `UIRSensorSettings::EncodePreset` picks a template: `H264` (default,
+  libx264, CRF 18, 4:2:0, `.mp4`), `H265` (libx265, CRF 20, 4:2:0, `.mp4`), `FFV1`
+  (lossless, grey, `.mkv`; MP4 cannot hold FFV1), `Custom` (`CustomEncodeArguments` and
+  `CustomEncodeExtension`), or `Off`. Every preset starts
+  `-nostdin -hide_banner -loglevel error -y -framerate {rate} -start_number {start} -i display/{sensor}_%06d.png -frames:v {frames}`;
+  the 4:2:0 presets pad an odd detector dimension by one pixel, which 4:2:0 chroma requires.
+  Tokens: `{rate}` (the sensor's frame rate from the first row of `frames.csv`, shortest
+  decimal form, for example `8.7`), `{start}` (first frame index), `{frames}` (frame count),
+  `{sensor}` (the sensor folder name and frame file prefix), and `{output}`
+  (`<sensor>.<extension>`). The encoder runs in the sensor's folder, so every path in the
+  arguments is relative and free of spaces (sensor names keep only letters, digits, `_`,
+  and `-`); arguments are passed to the process directly, without a shell. The encoder
+  starts with a console of its own, hidden, rather than detached without one
+  (`FPlatformProcess::ExecProcess`): a launcher such as the Chocolatey `ffmpeg` shim starts
+  the real encoder in turn, which inherits the hidden console instead of opening a visible
+  window (seen in the first runs).
+- **Frame list.** Read from `frames.csv`. Render-mode recordings write contiguous frame
+  indices for every sensor (a sensor slower than the output rate advances by one per
+  written frame). A live capture may skip indices; an image-sequence input stops at the
+  first missing file, so a sensor with a gap is not encoded and the manifest records
+  `skipped` with the frame after which the gap occurs.
+- **Outcome.** A sensor is `encoded` when the encoder exits with 0 and the output file is
+  not empty, otherwise `failed` with the end of the encoder's error output. Each outcome is
+  logged and added to `manifest.json` (section 6.4).
 
 ### 6.6 Movie Render Queue (future option)
 
@@ -828,10 +863,13 @@ Two `UDeveloperSettings` classes use the engine configuration hierarchy:
   recordings stay out of git under `Saved/` or in any folder named `IRRecordings`, both in
   `.gitignore`),
   `WarmupFrames` (30, used by the recorder), `bWriteRadiometric` (on), and `FramesInFlight`
-  (4). Encoder argument templates follow in checkpoint 5. Default presets are not settings: they are the C++ property defaults (NFR-8).
+  (4). Built (Phase 5, checkpoint 5): `EncodePreset` (`H264`), `CustomEncodeArguments`, and
+  `CustomEncodeExtension` (section 6.5). Default presets are not settings: they are the C++
+  property defaults (NFR-8).
 - **`UIRSensorLocalSettings`** (`config=EditorPerProjectUserSettings`): machine-local
   settings, shown under Editor Preferences and saved under `Saved/Config`, which is
-  git-ignored. Encoder executable path (default `ffmpeg` on `PATH`). Phase 5.
+  git-ignored. `EncoderExecutable` (default `ffmpeg`, looked up on `PATH`). Built (Phase 5,
+  checkpoint 5), shown as IR Sensor (Local).
 
 ### 8.2 Engine discovery for scripts
 
@@ -1112,7 +1150,8 @@ Plugins/InfraredSensor/
               IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
               IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h, IRSensorSettings.h,
               IRSensorInputComponent.h, IRContent.h, IRFixedStepTimeStep.h,
-              IRRecordingFormat.h, IRDiskSink.h, IRRecordingSubsystem.h
+              IRRecordingFormat.h, IRDiskSink.h, IRRecordingSubsystem.h, IREncoding.h,
+              IRSensorLocalSettings.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
               IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
               IRDisplayWidget.cpp, IRSensorSettings.cpp, IRSensorInputComponent.cpp,
@@ -1121,7 +1160,8 @@ Plugins/InfraredSensor/
               IRFixedStepTimeStep.cpp, IRRecordingFormat.cpp, IRDiskSink.cpp,
               IRRecordingSubsystem.cpp, Tests/IRAssetTests.cpp,
               Tests/IRFunctionalTests.cpp, Tests/IRSequencerTests.cpp,
-              Tests/IRRecordingFormatTests.cpp
+              Tests/IRRecordingFormatTests.cpp, IREncoding.cpp,
+              IRSensorLocalSettings.cpp, Tests/IREncodingTests.cpp
   Content/
     MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
     Scenarios/DT_Scenario_Forest, Sensors/DT_SensorPresets, Input/IMC_IRSensorDefault,
@@ -1130,9 +1170,8 @@ Plugins/InfraredSensor/
 
 Planned:
 
-- Source: `IRSensorLocalSettings` (Phase 5, checkpoint 5). The recorder planned as
-  `UIRRecorder` is part of `UIRRecordingSubsystem`, which already owned the recording
-  session.
+- Source: none outstanding for Phase 5. The recorder planned as `UIRRecorder` is part of
+  `UIRRecordingSubsystem`, which already owned the recording session.
 - Content: `MF_IRAuthoredThermal` (Phase 6).
 - Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
   4); `DeveloperSettings` (built, 5A); `EnhancedInput` (built, 5B; the plugin descriptor
@@ -1170,7 +1209,9 @@ automation tests (NFR-8).
   packing, PCG hash determinism and distribution, Box-Muller statistics, detector
   integration weights, frame-index computation, fixed-step time, time-step-aware filters,
   setter clamping, Sequencer write-through to the setters, preset parsing, recording names,
-  `frames.csv`, the 8-bit display value, and `manifest.json`.
+  `frames.csv`, the 8-bit display value, `manifest.json`, and encoding (presets, argument
+  expansion, frame lists, finding the encoder, the manifest's encoding fields; the encoder
+  itself runs only in the manual check, since the gate does not assume one).
 - **Load-and-assert tests** (editor required, `InfraredSensor.Assets.*`, built in Phase 4):
   default asset paths; `MPC_IRWorld` parameter names; each material's domain, blendable
   location or shading model, exact parameter set, Custom node include, and collection
@@ -1372,3 +1413,9 @@ automation tests (NFR-8).
   relative precision at every distance (NFR-2). The 16-bit target spaced ranges 16 m apart at
   20 to 32 km, too coarse for long-range sensors; the cost is 8 more bytes per render pixel
   (96 MB more at the 12-megapixel cap).
+- **2026-11-12** Encoding runs on a background thread after the recording and touches no
+  engine object, so play continues and the encoder may outlive the play session; it adds
+  its outcome to `manifest.json` when done. The encoder reads the PNG sequence with a start
+  number and a frame count rather than a file list, so a sensor with missing frame indices
+  (possible only in live captures) is skipped rather than encoded with frames silently
+  dropped. FFV1 is written to Matroska, because MP4 cannot hold it.

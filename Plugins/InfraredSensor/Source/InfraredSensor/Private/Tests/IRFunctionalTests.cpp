@@ -1105,6 +1105,7 @@ bool RecordScriptedScene(FAutomationTestBase& Test, const FString& Label, FIRRec
 	Options.bBeautyView = false; // no game view in the test world: checks the option is harmless without one
 	Options.Label = Label;
 	Options.OutputRoot = OutputRoot();
+	Options.bEncode = false; // the gate does not assume an encoder, and the test deletes the session at once
 	if (!Test.TestTrue(TEXT("recording starts"), Recording->StartRecording(Options)))
 	{
 		return false;

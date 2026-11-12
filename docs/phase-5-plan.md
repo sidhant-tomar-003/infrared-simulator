@@ -311,8 +311,40 @@ Verified 2026-11-12 (46 tests passed):
   failure: the image sequences are the primary output.
 - Unit tests of the template expansion.
 
+- As built: `FIREncoding` (`IREncoding.h`): presets `H264` (default), `H265`, `FFV1`
+  (lossless grey, `.mkv`, since MP4 cannot hold FFV1), `Custom`, and `Off` on
+  `UIRSensorSettings::EncodePreset`; `UIRSensorLocalSettings::EncoderExecutable` (default
+  `ffmpeg`, looked up on `PATH`). Encoding runs on a background thread when a render-mode
+  recording ends (`FIRRecordOptions::bEncode`, console `Encode=0|1`), and adds an `encoder`
+  object and per-sensor `encoding` objects to `manifest.json`. `IR.Encode [<SessionFolder>]`
+  encodes a session again, the newest by default. A sensor whose frame indices have a gap
+  (live captures only) is skipped and recorded as such. Tests:
+  `InfraredSensor.Encoding.Presets`, `.Expand`, `.FrameList`, `.Resolve`, `.Manifest`. The
+  determinism test turns encoding off (it deletes its sessions at once, and the gate does
+  not assume an encoder).
+
 Verify: an MP4 is produced from a recording (reference machine: ffmpeg 7.1.1, essentials
 build, on `PATH`); a missing encoder leaves the image sequences and logs the reason.
+
+Verified 2026-11-12 (51 tests passed; ffmpeg found on `PATH` through the Chocolatey shim
+`C:\ProgramData\chocolatey\bin\ffmpeg.exe`): a 5 s sequence recording encoded in the
+background in about 1 s per sensor, and the manifest recorded both encodings. Checked with
+ffprobe: H.264 MP4, 640×512 at 30/1 with 150 frames and 160×120 at 87/10 (8.7 Hz) with
+44 frames, matching `frames.csv`. The FFV1 preset gave grey `.mkv` files whose decoded frames
+equal the display PNGs pixel for pixel (all 44 of the 8.7 Hz sensor; first and last of the
+30 Hz sensor). With `EncoderExecutable` set to a missing name, one warning was logged, the
+image sequences were kept, and the manifest recorded `no-encoder` for each sensor. The
+executable is now reported with forward slashes (the first runs showed
+`C:\ProgramData\chocolatey\bin/ffmpeg.exe`, from joining a Windows `PATH` entry).
+`IR.Encode` re-encoded a live capture (contiguous frames 238 to 266 and 820 to 920, so
+nothing was skipped) and, with no argument, the newest session.
+
+Each encode opened a console window. `FPlatformProcess::ExecProcess` starts a program
+detached, without a console (`DETACHED_PROCESS`); the Chocolatey shim then starts the real
+ffmpeg, which, having no console to inherit, opens a visible one. The encoder now starts
+through `FPlatformProcess::CreateProc`, neither detached nor shown, so it gets a hidden
+console that the shim's child inherits; the arguments start with `-nostdin`, since no
+console input is given.
 
 ### Checkpoint 6: Acceptance and sign-off
 
@@ -338,5 +370,5 @@ cross-GPU tolerance (section 2 item 5); image baselines across commits (`backlog
 | 2. Disk sink and outputs | Done |
 | 3. Recorder (render mode) | Done |
 | 4. Range precision | Done |
-| 5. Encoding | Planned |
+| 5. Encoding | In progress |
 | 6. Acceptance and sign-off | Planned |

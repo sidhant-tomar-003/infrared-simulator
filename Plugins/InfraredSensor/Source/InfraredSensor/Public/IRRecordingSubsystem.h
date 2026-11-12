@@ -56,6 +56,14 @@ struct INFRAREDSENSOR_API FIRRecordOptions
 	/** Folder that receives the session folder; empty uses the OutputRoot setting. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Recording")
 	FString OutputRoot;
+
+	/**
+	 * Encode each sensor's display sequence to video when the recording ends, in the background,
+	 * with the encoding settings (docs/design.md section 6.5). Nothing is encoded when the
+	 * EncodePreset setting is Off.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "IR Sensor|Recording")
+	bool bEncode = true;
 };
 
 /** Phase of a render-mode recording. */
@@ -180,6 +188,7 @@ private:
 	FString RecordLabel;
 	FString RecordSource;
 	FString RecordOutputRoot;
+	bool bRecordEncode = true;
 	FDelegateHandle PreActorTickHandle;
 	TArray<TWeakObjectPtr<UIRSensorComponent>> RecordSensors;
 	/** Supersample factor of each recorded sensor before the fidelity preset, restored at the end. */
