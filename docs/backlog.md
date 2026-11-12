@@ -101,3 +101,12 @@ The benchmark's `texture_mb` comes from the RHI texture statistics, which leave 
 transient scene textures the renderer allocates per frame, so it measures only the sensor's
 own targets. A complete figure for NFR-3 needs a measurement that includes them, for example
 the RHI memory dump commands or the GPU vendor's tools, at the largest preset combination.
+
+## Short-range depth offset
+
+With the 32-bit signal target (Phase 5 checkpoint 4), a panel 10 to 600 m from the sensor
+reads about 0.8 mm short of its nominal depth, whatever the distance (the functional tests
+`SlantRange` and `FarRange`, which allow 2 mm). The test geometry places the face exactly in
+32-bit arithmetic, so the offset comes from the mesh, the camera placement, or the depth
+path. Candidates to separate: the engine cube's vertex positions, a different mesh (a plane)
+at the same distance, and a sensor away from the world origin.

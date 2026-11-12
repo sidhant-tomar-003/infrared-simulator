@@ -160,7 +160,7 @@ struct FIRSampling
 /** Range from the sensor to the surface seen by a pixel (docs/design.md section 3.1). Mirrors IR_SlantRangeMeters in IRSignal.ush. */
 struct FIRGeometry
 {
-	/** Largest range written to the signal; also the sky value. 16-bit float holds it to within 32 m. */
+	/** Largest range written to the signal; also the sky value. */
 	static constexpr float MaxRangeMeters = 60000.0f;
 
 	/**

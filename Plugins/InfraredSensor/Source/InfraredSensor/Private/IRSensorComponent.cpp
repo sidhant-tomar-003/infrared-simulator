@@ -493,10 +493,12 @@ void UIRSensorComponent::EnsureTargets()
 		LoggedCappedFactor = 0;
 	}
 
-	// Stage 1 carries offsets in 16-bit float (docs/design.md section 3.1); the radiometric
-	// output holds absolute kelvin and needs 32-bit float. Stage 2 reads the signal with exact
-	// texel loads, so only the display target is filtered (bilinear, for the display widget).
-	SignalTarget = EnsureTarget(this, SignalTarget, Render, RTF_RGBA16f, TF_Nearest);
+	// Stage 1 is 32-bit float so range keeps a relative precision at every distance (16-bit
+	// float spaces values 16 m apart at 20 km; docs/design.md section 3.1); the radiometric
+	// output holds absolute kelvin and needs 32-bit float too. Stage 2 reads the signal with
+	// exact texel loads, so only the display target is filtered (bilinear, for the display
+	// widget).
+	SignalTarget = EnsureTarget(this, SignalTarget, Render, RTF_RGBA32f, TF_Nearest);
 	RadiometricTarget = EnsureTarget(this, RadiometricTarget, Detector, RTF_RGBA32f, TF_Nearest);
 	DisplayTarget = EnsureTarget(this, DisplayTarget, Detector, RTF_RGBA16f, TF_Bilinear);
 

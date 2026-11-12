@@ -53,12 +53,15 @@ constexpr float PanelDistanceCm = 1000.0f;
 constexpr float PanelHalfSizeCm = 4000.0f;
 
 /**
- * Range tolerance beyond one 16-bit float step, as a fraction of the range. On the reference GPU
- * the write to the 16-bit signal target rounds toward zero, so a range reads up to one full step
- * low (half a step on average; docs/design.md section 3.1); this allows for float rounding on
- * top of that. The tests log the mean ratio of measured to expected range.
+ * Range tolerance (NFR-2): a fraction of the range, or RangeFloorMeters where that is larger
+ * (docs/design.md section 3.1). The signal target is 32-bit float, so what remains is the
+ * 32-bit arithmetic of the depth buffer, the engine's depth decode, and the slant-range
+ * formula, measured at up to 2.6e-6 of the range from 600 m to 50 km, and a depth about
+ * 0.8 mm short at 10 to 600 m (cause not identified; up to 1.2 mm of range at the corners of a
+ * 90 degree view). The tests log the mean ratio and the largest relative error.
  */
-constexpr float RangeTolerance = 2.0e-4f;
+constexpr float RangeTolerance = 1.0e-5f;
+constexpr float RangeFloorMeters = 0.002f;
 
 /** Field of view of the test sensors, in degrees. */
 constexpr float FieldOfViewDeg = 90.0f;
@@ -113,7 +116,7 @@ float ClassDeltaT(int32 ClassId)
 	return 0.0f;
 }
 
-/** A value as a 16-bit float holds it: the class lookup and the signal target are 16-bit float. */
+/** A value as a 16-bit float holds it: the class lookup is 16-bit float, so the signal carries offsets at that precision. */
 float Half(float Value)
 {
 	return FFloat16(Value).GetFloat();
@@ -240,12 +243,14 @@ FVector2f TanHalfFovOf(const UIRSensorComponent* Sensor, const FIntPoint& Detect
 
 /**
  * Checks every signal pixel's range for a panel perpendicular to the view axis at DistanceCm,
- * whose depth is the same everywhere, against FIRGeometry::SlantRangeMeters at the pixel centre.
- * Logs the mean ratio of measured to expected range.
+ * whose depth is the same everywhere, against FIRGeometry::SlantRangeMeters at the pixel centre,
+ * within RangeTolerance of the range or RangeFloorMeters, whichever is larger. Logs the mean ratio of measured to expected range and the
+ * largest relative error.
  */
 void ExpectRange(FAutomationTestBase& Test, const FString& What, const FFrame& Frame, float DistanceCm, const FVector2f& TanHalfFov)
 {
 	double RatioSum = 0.0;
+	double MaxRelativeError = 0.0;
 	const auto RangeMatches = [&](int32 X, int32 Y, FString& Detail)
 	{
 		const FVector2f Ndc(
@@ -254,8 +259,8 @@ void ExpectRange(FAutomationTestBase& Test, const FString& What, const FFrame& F
 		const float Expected = FIRGeometry::SlantRangeMeters(DistanceCm, Ndc, TanHalfFov);
 		const float Measured = Frame.SignalAt(X, Y).B;
 		RatioSum += static_cast<double>(Measured) / static_cast<double>(Expected);
-		// One 16-bit float step (the signal target's precision at this range) plus RangeTolerance.
-		const float Tolerance = HalfSpacing(Expected) + RangeTolerance * Expected;
+		MaxRelativeError = FMath::Max(MaxRelativeError, FMath::Abs(static_cast<double>(Measured) - static_cast<double>(Expected)) / static_cast<double>(Expected));
+		const float Tolerance = FMath::Max(RangeTolerance * Expected, RangeFloorMeters);
 		if (FMath::Abs(Measured - Expected) <= Tolerance)
 		{
 			return true;
@@ -264,7 +269,7 @@ void ExpectRange(FAutomationTestBase& Test, const FString& What, const FFrame& F
 		return false;
 	};
 	ExpectEvery(Test, What, Frame.SignalSize, RangeMatches);
-	Test.AddInfo(FString::Printf(TEXT("%s: mean measured / expected range %.6f"), *What, RatioSum / static_cast<double>(Frame.SignalSize.X * Frame.SignalSize.Y)));
+	Test.AddInfo(FString::Printf(TEXT("%s: mean measured / expected range %.9f, largest relative error %.3e"), *What, RatioSum / static_cast<double>(Frame.SignalSize.X * Frame.SignalSize.Y), MaxRelativeError));
 }
 
 /**
@@ -502,9 +507,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRFunctionalClassMappingTest, "InfraredSensor.
 
 bool FIRFunctionalClassMappingTest::RunTest(const FString& Parameters)
 {
-	// Each stencil value maps to its class's offset and ID in the signal (16-bit float), to
-	// ambient plus that offset in the radiometric output, and to the display mapping of
-	// IRMath.h in the display output.
+	// Each stencil value maps to its class's offset (as the 16-bit class lookup holds it) and
+	// ID in the signal, to ambient plus that offset in the radiometric output, and to the
+	// display mapping of IRMath.h in the display output.
 	FTestScene Scene(*this);
 	if (!Scene.Begin())
 	{
@@ -569,7 +574,8 @@ bool FIRFunctionalClassMappingTest::RunTest(const FString& Parameters)
 	CheckStencil(PanelClass, PanelClass, EIRPalette::BlackHot);
 
 	// Precision (docs/design.md section 3.1). The signal holds exactly the 16-bit float of
-	// each offset (checked above), which is within half the documented spacing of its band.
+	// each offset, as the class lookup stores it (checked above), which is within half the
+	// documented spacing of its band.
 	struct FBand
 	{
 		float DeltaT;
@@ -809,9 +815,9 @@ bool FIRFunctionalFarRangeTest::RunTest(const FString& Parameters)
 {
 	// Range at long distances (docs/design.md section 3.1: ranges up to
 	// FIRGeometry::MaxRangeMeters). The engine's depth decode reads D / (1 + 1e-8 * D), 2% short
-	// at 20 km, which IR_SceneDepthFromEngine undoes; a stage holding depth (in centimetres) at
-	// 16-bit precision would overflow beyond 655 m. A panel is moved from 50 m to 20 km in front
-	// of a sensor at zoom 10 (9 degree field of view); each distance must read as itself.
+	// at 20 km, which IR_SceneDepthFromEngine undoes; a 16-bit signal would space ranges 16 m
+	// apart at 20 to 32 km. A panel is moved from 50 m to 50 km in front of a sensor at zoom 10
+	// (9 degree field of view); each distance must read as itself within the range tolerance.
 	FTestScene Scene(*this);
 	if (!Scene.Begin())
 	{
@@ -825,7 +831,7 @@ bool FIRFunctionalFarRangeTest::RunTest(const FString& Parameters)
 	}
 	Sensor->SetZoom(10.0f);
 
-	for (const float DistanceM : { 50.0f, 600.0f, 2000.0f, 20000.0f })
+	for (const float DistanceM : { 50.0f, 600.0f, 2000.0f, 20000.0f, 30000.0f, 50000.0f })
 	{
 		FTestScene::MoveFullPanel(Panel, 100.0f * DistanceM);
 		FFrame Frame;

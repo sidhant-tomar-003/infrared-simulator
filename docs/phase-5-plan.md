@@ -61,6 +61,12 @@ What those phases changed:
 6. **Recorder entry points.** A console command `IR.Record <Sequence> [Fidelity=...]
    [Rate=...] [BeautyView=0|1]` and a Blueprint-callable function, in Play-in-Editor or
    `-game`; editor builds only (packaged recording stays in `backlog.md`).
+7. **Relative range precision** (added 2026-11-12, checkpoint 4). NFR-2 gains a precision
+   clause: recorded range has an error of at most 1e-5 of the range, or 2 mm where that is
+   larger, at every distance up to the maximum range (60 km), rather than a fixed step that
+   grows with distance. The 16-bit
+   signal target spaced ranges 16 m apart at 20 to 32 km and 32 m beyond, which rules out
+   long-range sensors; found while checking checkpoint 3's recordings.
 
 ## 3. Design decisions to settle in the first checkpoint
 
@@ -92,7 +98,7 @@ is built. Results (checkpoint 1) follow each item.
   generic property recorder handles bool, byte, enum, int32, float, double, string, and
   vector and colour structs (`MovieScenePropertyTrackRecorder.cpp`), and listed properties
   default to recorded. So no configuration is expected; confirmed on a real take at
-  checkpoint 5.
+  checkpoint 6.
 - **Image writing.** `ImageWriteQueue` writes PNG from 8-bit data and EXR from
   `FLinearColor` data; confirm the EXR is 32-bit float with ZIP compression, and how the
   display value maps to 8 bits (the display value directly, without an sRGB curve, compared
@@ -180,7 +186,7 @@ Verified 2026-11-12 (45 tests passed; sessions `20261112-115435_LiveTest` and
   (`0.5 + (T − ambient) / span`, inverted for black-hot) for every pixel; matches the widget
   by eye.
 - Size: about 1.2 MB per 640×512 frame (EXR) plus 40 kB (PNG); a 60 s, 30 Hz H30T clip
-  (1280×1024) will be about 8.5 GB, to keep in mind for the checkpoint 5 measurement.
+  (1280×1024) will be about 8.5 GB, to keep in mind for the checkpoint 6 measurement.
 
 ### Checkpoint 3: Recorder (render mode)
 
@@ -236,12 +242,66 @@ Verified 2026-11-12 (45 tests passed; sessions `20261112-115435_LiveTest` and
   sequence frames differ, each in 3 to 9 pixels, in the range channel only, by one 16-bit
   step (8 mm at 14 m, 12.5 cm at 190 m). In the static recordings the same 9 pixels flip
   together. Cause not yet identified.
+- With the world's clock nearly stopped (`slomo 0.0001`, two 60-frame static recordings)
+  the same 9 pixels still flip, in 3 and 4 of the first 17 frames checked, in different
+  frames in each run. Content animated by the world's time (wind, material time) is ruled
+  out; the change comes from the rendering itself. Carried to checkpoint 4, which changes
+  the range channel's precision.
 
 Verify: an authored sequence renders to disk at 30 Hz with the beauty view on and off;
 the determinism test passes and fails when a deliberately non-deterministic input is added
 (for example a wall-clock offset), then reverted.
 
-### Checkpoint 4: Encoding
+Verified 2026-11-12 (46 tests passed; committed as `f811393`): a 5 s sequence moving a
+sensor rendered 150 frames of the 30 Hz sensor and 44 of an 8.7 Hz sensor, none dropped,
+in 2.7 to 2.8 s with the beauty view on and 2.4 s with it off at Standard fidelity (the
+supersample factor was applied and restored); `IR.Record Stop` ended a recording early.
+The determinism test was not run against a deliberate wall-clock input; it did fail on a
+real difference before it passed (the test profile's generated name, written into
+`frames.csv`), which is the failure it exists to catch. Open: the range flips above.
+
+### Checkpoint 4: Range precision
+
+- Spike: the stage 1 material is the last post-process pass (anti-aliasing is off), so it
+  writes into the scene capture's target directly (`AcceptOverrideIfLastPass`,
+  `PostProcessing.cpp`); confirm that a 32-bit float target then holds range at 32-bit
+  precision, by the functional tests below.
+- The signal target becomes RGBA 32-bit float (`RTF_RGBA32f`). The class lookup stays
+  16-bit float, so offsets keep their documented precision; range, computed in the shader,
+  keeps 32-bit precision.
+- `SlantRange` and `FarRange` check range within 1e-5 of the range or 2 mm (section 2
+  item 7) instead of one 16-bit step, log the largest relative error, and `FarRange` adds
+  30 km and 50 km.
+- Cost: the signal target doubles from 8 to 16 bytes per render pixel (96 to 192 MB at the
+  12-megapixel cap). Measured with `IR.Benchmark Presets` before and after.
+- Determinism: repeat the checkpoint 3 Play-in-Editor recordings; record whether the range
+  flips remain and their size at 32-bit precision.
+
+Spike result (first gate run, 2026-11-12): 32-bit precision reaches the target. Largest
+relative error 1.6e-6 at 2 km, 2.6e-6 at 20 km, 2.0e-6 at 30 km, and 1.2e-6 at 50 km
+(a 16-bit target allowed up to 8e-4). At short range the depth reads about 0.8 mm short
+whatever the distance (mean ratio 0.999922 at 10 m in both zooms, 0.999984 at 50 m,
+0.999999 at 600 m), which a purely relative 1e-5 rejects at 10 and 50 m; the requirement
+gained a 2 mm floor. The offset's cause is not identified (`backlog.md`).
+
+Verify: the gate passes with the tighter range checks; the benchmark's GPU time and
+texture memory before and after are recorded in `design.md` section 10.1; two recordings of
+the same sequence are compared byte for byte.
+
+Verified 2026-11-12 (46 tests passed):
+
+- Range errors as in the spike result above, all within the requirement.
+- Benchmark (`design.md` section 10.1): texture memory grows by exactly the doubled signal
+  target (93 MB at the 11.8-megapixel cap); median GPU time by up to 1.1 ms at 5.24 render
+  megapixels; NFR-3 unaffected.
+- Determinism: two 60-frame recordings of the static view of checkpoint 3, in one
+  Play-in-Editor session, are byte-identical in every PNG, EXR, and `frames.csv` of both
+  sensors. With the 16-bit target the same comparison differed in 6 of 60 frames of the
+  640×512 sensor (the range flips of checkpoint 3); they are gone at 32-bit precision. The
+  mechanism of the flips is not identified; the evidence is one pair of 60-frame runs, and
+  the checkpoint 6 acceptance renders a take twice again.
+
+### Checkpoint 5: Encoding
 
 - `UIRSensorLocalSettings` (encoder executable, default `ffmpeg` on `PATH`) and the
   argument templates on `UIRSensorSettings` (H.264 default, H.265 and lossless FFV1
@@ -254,7 +314,7 @@ the determinism test passes and fails when a deliberately non-deterministic inpu
 Verify: an MP4 is produced from a recording (reference machine: ffmpeg 7.1.1, essentials
 build, on `PATH`); a missing encoder leaves the image sequences and logs the reason.
 
-### Checkpoint 5: Acceptance and sign-off
+### Checkpoint 6: Acceptance and sign-off
 
 - A Take Recorder take of a live flight renders in render mode to a 30 Hz PNG, EXR, and
   CSV sequence with a manifest; rendered twice, the radiometric frames are identical.
@@ -276,6 +336,7 @@ cross-GPU tolerance (section 2 item 5); image baselines across commits (`backlog
 | --- | --- |
 | 1. Fixed-step clock and spikes | Done |
 | 2. Disk sink and outputs | Done |
-| 3. Recorder (render mode) | Built; verification pending |
-| 4. Encoding | Planned |
-| 5. Acceptance and sign-off | Planned |
+| 3. Recorder (render mode) | Done |
+| 4. Range precision | Done |
+| 5. Encoding | Planned |
+| 6. Acceptance and sign-off | Planned |

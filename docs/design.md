@@ -66,7 +66,7 @@ palette applied. The two-stage split removes these limits.
 | `FIRRecordingFormat` (`IRRecordingFormat.h`) | Pure helper | Recording file names, `frames.csv`, the 8-bit display value, `manifest.json`. | Built (Phase 5, checkpoint 2) |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow`, `EIRPalette`, `EIRFidelity` (`IRSensorTypes.h`) | Struct, enums | Sensor preset rows; palette; fidelity presets. | Built (Phase 3, checkpoint 5A) |
-| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A; recording, Phase 5 checkpoint 2); local settings Phase 5 checkpoint 4 |
+| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A; recording, Phase 5 checkpoint 2); local settings Phase 5 checkpoint 5 |
 | `FInfraredSensorMath` | Struct | FOV, grade, and palette math, unit-tested. | Built (Phase 1) |
 | `FIRNoise`, `FIRTiming`, `FIRSampling`, `FIRGeometry`, `FIRDisplay`, `FIRParamRange` (`IRMath.h`) | Structs | Noise hash and Gaussian, frame index, detector integration blocks and render-pixel cap, slant range, interim display mapping, parameter clamping. Mirrored by `IRCommon.ush`, `IRSignal.ush`, and `IRSensor.ush`, unit-tested. | Built (Phase 3, checkpoints 1 and 3) |
 
@@ -154,10 +154,10 @@ minority surfaces tagged.
 
 ### 3.1 Signal target
 
-Status: Built (Phase 3, checkpoint 3); precision tested by the Phase 4 functional test
-`InfraredSensor.Functional.ClassMapping`.
+Status: Built (Phase 3, checkpoint 3); precision tested by the Phase 4 functional tests
+`ClassMapping`, `SlantRange`, and `FarRange`. 32-bit float since Phase 5 checkpoint 4.
 
-`RT_Signal` is an RGBA 16-bit float target at render resolution, written by `M_IRSignal`
+`RT_Signal` is an RGBA 32-bit float target at render resolution, written by `M_IRSignal`
 (`IRSignal.ush`):
 
 | Channel | Content | Unit |
@@ -173,24 +173,35 @@ the class and is looked up from the class ID where it is needed (section 3.6). A
 value with no row in the profile reads as class 0. Range is the slant range,
 `depth * sqrt(1 + (x * tan(hfov / 2))^2 + (y * tan(vfov / 2))^2)` for a pixel at `(x, y)`
 in `[-1, 1]` (`FIRGeometry::SlantRangeMeters`); the actor passes the two tangents to the
-material, so the shader does not depend on view uniforms. At 60 000 m a 16-bit float is
-exact to 32 m. The depth is first corrected for the engine's decode
+material, so the shader does not depend on view uniforms. The depth is first corrected for the engine's decode
 (`FIRGeometry::SceneDepthFromEngine`): UE 5.5 reconstructs scene depth with a 1e-8 epsilon in
 the denominator (`CreateInvDeviceZToWorldZTransform`), which returns `D / (1 + 1e-8 * D)` for
 a true depth `D` in centimetres, 2% short at 20 km and 6% at 60 km (measured by the
 functional test `FarRange` before the correction).
 
-The post-processing chain stores colour as 16-bit floats, which have 11 significant bits.
-The spacing between representable values is 0.0078 K for offsets of 8 to 16 K, 0.016 K
+The class lookup (section 3.2) stores offsets as 16-bit floats, which have 11 significant
+bits. The spacing between representable values is 0.0078 K for offsets of 8 to 16 K, 0.016 K
 for 16 to 32 K, 0.031 K for 32 to 64 K, and 0.25 K for 256 to 512 K (fires). An absolute
 temperature near 288 K would quantize to 0.25 K, coarser than a 50 mK NETD, so stage 1
 carries the offset from ambient. Noise and absolute temperature are computed in stage 2 at
 32-bit precision. The functional test `ClassMapping` (section 14) renders a ramp of class
 offsets across these bands and checks that the signal holds each as the 16-bit float of the
-offset, within half the spacing above. Values the shader computes, rather than reads from
-the class lookup, are rounded toward zero when written to the 16-bit target on the reference
-GPU (RTX 4060 Laptop, D3D12): they read up to one spacing low, half a spacing on average
-(measured on the range channel by `SlantRange` and `FarRange`).
+offset, within half the spacing above.
+
+Range is computed in the shader and written at 32-bit precision. The stage 1 material is the
+last post-process pass (anti-aliasing is off, section 2.2), so it writes into the capture's
+target directly (`AcceptOverrideIfLastPass` in `PostProcessing.cpp`) rather than into a
+16-bit intermediate. Range precision is relative (NFR-2): `SlantRange` and `FarRange` (10 m
+to 50 km) require an error of at most 1e-5 of the range, or 2 mm where that is larger, and
+log the largest relative error. Measured on the reference GPU (2026-11-12): at most 2.6e-6
+of the range from 600 m to 50 km (5 cm at 20 km), from the 32-bit arithmetic of the depth
+buffer, the engine's depth decode, and the slant-range formula; and at 10 to 600 m a depth
+about 0.8 mm short whatever the distance (up to 1.2 mm of range at the corners of a 90°
+view). The constant offset's cause is not identified (`backlog.md`); the test geometry
+places the panel's face at the nominal distance exactly in 32-bit arithmetic. Until Phase 5 checkpoint 4 the target was 16-bit float, which spaced ranges 0.5 m
+apart at 1 km, 8 m at 10 km, 16 m at 20 to 32 km, and 32 m beyond, and on the reference GPU
+(RTX 4060 Laptop, D3D12) rounded the shader's values toward zero, reading up to one spacing
+low.
 
 Temperatures are authored in degrees Celsius (ambient) and kelvin (differences, equal in
 magnitude). Radiometric math uses kelvin. Radiometric output reports kelvin.
@@ -520,8 +531,11 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
   radiometric frames on the same machine and build (NFR-7). The functional test
   `InfraredSensor.Functional.Determinism` records a scripted scene twice through the
   recorder and requires byte-identical PNG and EXR files and identical `frames.csv` rows
-  (section 14). Across GPUs and drivers, output is to be compared within a tolerance, not
-  yet measured (`backlog.md`).
+  (section 14). In Play-in-Editor, two 60-frame recordings of the same static view in a
+  landscape level were byte-identical in every PNG, EXR, and `frames.csv` (2026-11-12); with
+  the earlier 16-bit signal target a few range values flipped by one 16-bit step between
+  runs (`phase-5-plan.md`, checkpoints 3 and 4). Across GPUs and drivers, output is to be
+  compared within a tolerance, not yet measured (`backlog.md`).
 - Anything that moves by the world's own time rather than the sequence (a looping
   material, a particle system, a Blueprint timeline started at begin play) is reproduced
   only if the recording starts at the same world time; render-mode recordings should be
@@ -530,7 +544,7 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
 ## 6. Recording and replay
 
 Status: Built (Phase 5): disk sink and live capture (checkpoint 2), render mode
-(checkpoint 3). Planned: encoding (checkpoint 4).
+(checkpoint 3). Planned: encoding (checkpoint 5).
 
 ### 6.1 Drivers
 
@@ -814,7 +828,7 @@ Two `UDeveloperSettings` classes use the engine configuration hierarchy:
   recordings stay out of git under `Saved/` or in any folder named `IRRecordings`, both in
   `.gitignore`),
   `WarmupFrames` (30, used by the recorder), `bWriteRadiometric` (on), and `FramesInFlight`
-  (4). Encoder argument templates follow in checkpoint 4. Default presets are not settings: they are the C++ property defaults (NFR-8).
+  (4). Encoder argument templates follow in checkpoint 5. Default presets are not settings: they are the C++ property defaults (NFR-8).
 - **`UIRSensorLocalSettings`** (`config=EditorPerProjectUserSettings`): machine-local
   settings, shown under Editor Preferences and saved under `Saved/Config`, which is
   git-ignored. Encoder executable path (default `ffmpeg` on `PATH`). Phase 5.
@@ -960,6 +974,32 @@ NFR-3, checked against these runs:
 
 All figures are for the light benchmark scene. Dense scenes are measured in Phase 9.
 
+#### Signal target at 32-bit float (2026-11-12, Phase 5 checkpoint 4)
+
+`IR.Benchmark Presets` before and after the signal target changed from 16-bit to 32-bit
+float, in the same session setup (Play-in-Editor in `L_InfraredTest`, 1280×720 viewport,
+60 warm-up and 300 measured frames per configuration). Frame time was capped at 16.67 ms in
+both runs (cause not recorded), so GPU time and texture memory are compared:
+
+| Preset | Fidelity | `k` | Render MP | Median GPU, 16-bit | Median GPU, 32-bit | Texture memory change |
+| --- | --- | --- | --- | --- | --- | --- |
+| Lepton35 | Preview to Reference | 1 to 4 | 0.02 to 0.31 | 10.82 to 10.86 ms | 10.88 to 10.92 ms | +3 to +5 MB |
+| BosonPlus640_50 | Preview | 1 | 0.33 | 10.85 ms | 10.90 ms | +5 MB |
+| BosonPlus640_50 | Standard | 2 | 1.31 | 11.06 ms | 11.17 ms | +13 MB |
+| BosonPlus640_50 | Reference | 4 | 5.24 | 12.29 ms | 13.25 ms | +42 MB |
+| ZenmuseH30T | Preview | 1 | 1.31 | 11.17 ms | 11.40 ms | +13 MB |
+| ZenmuseH30T | Standard | 2 | 5.24 | 12.35 ms | 13.42 ms | +42 MB |
+| ZenmuseH30T | Reference | 3 (cap) | 11.80 | 15.95 ms | 16.58 ms | +93 MB |
+
+- Texture memory grows by 8 bytes per render pixel (42 MB at 5.24 MP, 93 MB at 11.80 MP),
+  the doubled signal target exactly.
+- GPU time grows by up to 1.1 ms at 5.24 render megapixels and 0.6 ms at 11.8 (whose 95th
+  percentile fell, 19.69 to 18.83 ms, so the difference there is within run-to-run
+  variation); below 1.3 render megapixels by 0.05 to 0.23 ms. One run each, so differences
+  under a few tenths of a millisecond are not resolved.
+- NFR-3 is unaffected: the H30T at Standard renders at a 13.4 ms median GPU time (about
+  75 frames per second), against 5 frames per second required for recording.
+
 #### Measured baseline (2026-10-26)
 
 Run `IRBenchmark_20261026-133336`: benchmark map `IRBenchmark` (engine content, light scene),
@@ -1090,7 +1130,7 @@ Plugins/InfraredSensor/
 
 Planned:
 
-- Source: `IRSensorLocalSettings` (Phase 5, checkpoint 4). The recorder planned as
+- Source: `IRSensorLocalSettings` (Phase 5, checkpoint 5). The recorder planned as
   `UIRRecorder` is part of `UIRRecordingSubsystem`, which already owned the recording
   session.
 - Content: `MF_IRAuthoredThermal` (Phase 6).
@@ -1148,8 +1188,9 @@ automation tests (NFR-8).
   equals `FIRNoise` for every detector, another frame or seed changes it, and a frame index
   of 2^24 + n renders as n. `SlantRange`: per-pixel range against
   `FIRGeometry::SlantRangeMeters` at zoom 1 and 2, and an empty view at the maximum range.
-  `FarRange`: a panel at 50 m, 600 m, 2 km, and 20 km reads as its own range, which checks
-  the correction of the engine's depth decode (section 3.1).
+  `FarRange`: a panel at 50 m, 600 m, 2 km, 20 km, 30 km, and 50 km reads as its own range,
+  which checks the correction of the engine's depth decode and the relative range precision
+  (section 3.1; `SlantRange` and `FarRange` within 1e-5 of the range or 2 mm).
   `TwoSensors`: two sensors with different settings render their own views into their own
   targets, neither disturbs the other, and both follow an ambient change. `DiskSink`: six
   frames with noise and edges, written through two read-back slots in fixed-step mode, give
@@ -1212,7 +1253,9 @@ automation tests (NFR-8).
   export all require the split.
 - **2026-10-20** Stage 1 carries the temperature offset from ambient, not absolute
   temperature, to stay within 16-bit float precision of the post-processing chain;
-  absolute temperature and noise are computed in stage 2 at 32-bit precision.
+  absolute temperature and noise are computed in stage 2 at 32-bit precision. (Since
+  2026-11-12 the signal target is 32-bit; the offset scheme stays because the class lookup
+  is 16-bit.)
 - **2026-10-20** Captures use trimmed show flags (lighting off), fixed exposure, no bloom,
   the "Replacing the Tonemapper" location, `SCS_FinalColorHDR`, scene-texture extent
   exclusion, and per-sensor runtime targets.
@@ -1325,3 +1368,7 @@ automation tests (NFR-8).
   explicitly on each step, before the actors tick, rather than letting the player advance
   by the fixed delta, so a frame's sequence time is `n / rate` exactly and does not depend
   on the player's accumulated time.
+- **2026-11-12** The signal target is RGBA 32-bit float rather than 16-bit, so range keeps a
+  relative precision at every distance (NFR-2). The 16-bit target spaced ranges 16 m apart at
+  20 to 32 km, too coarse for long-range sensors; the cost is 8 more bytes per render pixel
+  (96 MB more at the 12-megapixel cap).

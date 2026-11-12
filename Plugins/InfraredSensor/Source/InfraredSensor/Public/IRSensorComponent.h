@@ -389,7 +389,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<USceneCaptureComponent2D> Capture;
 
-	/** Stage 1 output at render resolution (RGBA 16-bit float). */
+	/** Stage 1 output at render resolution (RGBA 32-bit float). */
 	UPROPERTY(Transient)
 	TObjectPtr<UTextureRenderTarget2D> SignalTarget;
 

@@ -228,7 +228,9 @@ Downstream stages do not depend on which provider produced the value.
   separate; noise and other per-detector effects are computed on the detector grid. No
   pixel count appears as a constant.
 - **NFR-2 (range-agnostic).** All distance math is expressed relative to sensor range
-  parameters. No absolute distance is built in.
+  parameters. No absolute distance is built in. Recorded range has an error of at most 1e-5
+  of the range, or 2 mm where that is larger, at every distance up to the maximum range
+  (60 km): its precision is relative, not a fixed step that grows with distance.
 - **NFR-3 (performance).** On the reference hardware, with all implemented features
   active, in the committed benchmark map:
   - live: the Boson+ 640 sensor preset at Preview fidelity, with a 1080p beauty view,
