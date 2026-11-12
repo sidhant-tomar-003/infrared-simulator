@@ -666,6 +666,7 @@ void UIRSensorComponent::RenderSensorFrame(int64 FrameIndex)
 	}
 
 	UpdateMaterialInstances(FrameIndex);
+	UE_LOG(LogInfraredSensor, Verbose, TEXT("%s: frame %lld"), *GetReadableName(), FrameIndex);
 
 	// Stage 1, then stage 2. Both are queued to the render thread in this order, so the draws
 	// read this frame's capture.

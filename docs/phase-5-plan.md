@@ -1,0 +1,206 @@
+# Phase 5 Implementation Plan: Recording and Replay
+
+Companion to `requirements.md` (section 5, Phase 5; acceptance criteria in section 4.5;
+FR-30 to FR-37, NFR-3, NFR-6, NFR-7), `design.md` (sections 5 and 6, 8.1), and
+`asset-reference.md`. This plan is the build order for Phase 5, divided into checkpoints.
+
+Status: agreed 2026-11-08. The requirement changes of section 2 are applied to
+`requirements.md` and `design.md`.
+
+## 1. Review of the Phase 5 requirements
+
+The Phase 5 requirements and `design.md` section 6 were written before Phases 3 and 4.
+What those phases changed:
+
+- **The stage 2 alpha channel is not usable.** The draw into the sensor's targets leaves
+  alpha at 0 (the reason the display widget has its own UI material, Phase 3). `design.md`
+  section 6.4 puts the noise-free temperature in the radiometric EXR's A channel, which the
+  current pipeline cannot write without a further draw per frame.
+- **Rendering a chosen frame exists.** `RenderFrameNow` (Phase 4) renders a frame for an
+  explicit frame index, and the functional tests drive a transient world without Play-in-
+  Editor. A recording-path test can therefore run in the gate: step a scripted scene in
+  fixed time, write frames through the disk sink, and compare two runs file by file.
+- **The test world can be ticked with a fixed delta directly.** The recorder needs a time
+  source (the engine's custom time step in Play-in-Editor, the test's own tick in the
+  gate), so the recorder is separated from where its time comes from.
+- **Simulation time accumulates float deltas.** In fixed-step mode the world's time is a
+  sum of single-precision deltas (1/30 s is not exact). The frame index stays correct
+  (`FIRTiming` tolerance), but simulation time in the CSV drifts from `index / rate` by
+  about 6e-8 per frame. In fixed-step mode the clock can count steps instead, which is
+  exact.
+- **The gate cannot assume an encoder.** MP4 encoding needs ffmpeg on the machine. The
+  encoder step is tested by unit tests of its argument expansion and checked manually.
+- **Two carried items from Phase 3** (`phase-3-plan.md` section 6): Sequencer write-through
+  for every animatable property (Sequencer calls the `Set<Property>` setters), and
+  recording with the beauty view disabled.
+- **Cross-GPU tolerance** (NFR-7, second half) cannot be measured with one GPU.
+
+## 2. Proposed requirement changes
+
+1. **Radiometric EXR channels.** R apparent temperature with noise (K), G class ID, B range
+   (m); A is reserved and written as 1, so a later noise-free channel there leaves the file
+   layout unchanged. The noise-free temperature moves to `backlog.md` (it needs a third
+   stage 2 draw or a multiple-render-target material). It stays recoverable: the noise is a
+   function of detector position, frame index, and seed (`FIRNoise` in `IRMath.h`; both
+   recorded in `frames.csv`), equal to the GPU's within 1e-3 K, and a second render of the
+   same take with NETD 0 gives noise-free frames exactly. FR-35 already asks only for
+   temperature and class ID; `design.md` section 6.4 changes. Agreed 2026-11-08.
+2. **Exact fixed-step time.** In fixed-step mode simulation time is `step index * interval`,
+   counted by the time step, not accumulated deltas. FR-32 is unchanged in intent;
+   `design.md` section 5.2 records the mechanism.
+3. **Automated determinism test in the gate.** A functional test records a short scripted
+   scene twice in fixed-step time (a moving sensor and panels, noise on) and requires
+   byte-identical EXR files and identical CSV rows (wall-clock fields excluded). The Take
+   Recorder acceptance (section 4.5) stays a manual check.
+4. **Throughput is recorded by the recorder.** Each manifest records wall-clock duration
+   and frames per second of the recording, so NFR-3's recording figure is read from a real
+   recording, not a separate benchmark.
+5. **Cross-GPU tolerance deferred.** NFR-7's same-machine identity is tested; the
+   cross-GPU tolerance is documented as unmeasured until a second GPU is available
+   (`backlog.md`).
+6. **Recorder entry points.** A console command `IR.Record <Sequence> [Fidelity=...]
+   [Rate=...] [BeautyView=0|1]` and a Blueprint-callable function, in Play-in-Editor or
+   `-game`; editor builds only (packaged recording stays in `backlog.md`).
+
+## 3. Design decisions to settle in the first checkpoint
+
+Confirmed by a spike against the UE 5.5 source and a trial in the editor before the rest
+is built. Results (checkpoint 1) follow each item.
+
+- **Fixed-step time source.** An `UEngineCustomTimeStep` subclass (as Movie Render Queue
+  does) or `FApp::SetUseFixedTimeStep` with a fixed delta. Criteria: works in
+  Play-in-Editor and `-game`, never waits for the wall clock, and restores cleanly.
+  Result: a custom time step. `UEngine::UpdateTimeAndHandleMaxTickRate` hands the frame's
+  timing to it and, when it returns false, skips the engine's own time step and its
+  frame-rate limit, so nothing waits for the wall clock (`t.MaxFPS` has no effect while it
+  is installed). `UMoviePipelineCustomTimeStep::UpdateTimeStep` uses the same sequence.
+  `UIRFixedStepTimeStep` removes itself when a Play-in-Editor session ends.
+- **Sequencer and our properties.** Whether Sequencer evaluates each `Interp` property
+  through its `Set<Property>` setter (validation and `OnSettingsChanged` run) for every
+  property type used (float, int32, enum, `FIntPoint`), checked on a small sequence.
+  Result: yes. `FTrackInstancePropertyBindings` calls a `UFUNCTION` named `Set` plus the
+  property name when the class has one, and `FPropertyRegistry::ResolveFastProperty` writes
+  the property directly only when it has none. All nine `Interp` properties of the sensor
+  and the environment's one are float, int32, or enum (no `FIntPoint`), and each has its
+  setter. Checked by the unit test `InfraredSensor.Sequencer.Setters` through Sequencer's
+  own binding class, instead of a sequence asset.
+- **What Take Recorder records.** Whether a take of a live flight records the rig and
+  sensor transforms and the sensor's and environment's `Interp` properties without extra
+  configuration, or needs a recording setting documented in `asset-reference.md`.
+  Result from the source: an actor source lists every `Interp` property of the actor and
+  its components that a track recorder can handle (`TakeRecorderActorSource.cpp`), the
+  generic property recorder handles bool, byte, enum, int32, float, double, string, and
+  vector and colour structs (`MovieScenePropertyTrackRecorder.cpp`), and listed properties
+  default to recorded. So no configuration is expected; confirmed on a real take at
+  checkpoint 5.
+- **Image writing.** `ImageWriteQueue` writes PNG from 8-bit data and EXR from
+  `FLinearColor` data; confirm the EXR is 32-bit float with ZIP compression, and how the
+  display value maps to 8 bits (the display value directly, without an sRGB curve, compared
+  by eye with the widget). Result from the source: `FImageWriteTask` compresses through the
+  image wrapper module, whose EXR writer stores 32-bit data as `FLOAT` channels and uses ZIP
+  compression unless the quality is "uncompressed" (`ExrImageWrapper.cpp`). The 8-bit
+  mapping is checked by eye in checkpoint 2.
+- **Read-back.** `FRHIGPUTextureReadback` per target, enqueued right after the frame's
+  stage 2 draws on the render thread, so the next frame cannot overwrite the target before
+  the copy; a small pool per sensor (4 frames in flight). Result from the source: the class
+  provides `EnqueueCopy`, a non-blocking `IsReady`, and `Lock` with the row pitch
+  (`RHIGPUReadback.h`); used in checkpoint 2.
+
+## 4. Checkpoints
+
+### Checkpoint 1: Fixed-step clock and spikes
+
+- `UIRFixedStepTimeStep` (or the alternative from section 3): fixed delta at the output
+  rate, step counter, install and restore. `UIRSimClockSubsystem` reads the step count in
+  fixed-step mode.
+- Unit tests: simulation time and frame index exact over one hour of steps at 30 and 60 Hz;
+  slower sensors hold frames.
+- Spikes of section 3, with results recorded in this plan.
+- As built: `UIRFixedStepTimeStep` (`Install`, `Uninstall`, `GetActive`), the console
+  command `IR.FixedStep <RateHz> [LogSteps]`, `FIRTiming::StepTime`, and
+  `UIRSimClockSubsystem::IsFixedStep`; unit tests `InfraredSensor.Clock.StepTime` and
+  `InfraredSensor.Sequencer.Setters`; a verbose log line per sensor frame
+  (`LogInfraredSensor`).
+
+Verify: in Play-in-Editor with fixed-step mode on, the sensor renders one frame per engine
+frame with consecutive indices, whatever the editor's frame rate, and simulation time equals
+`steps / rate`; leaving Play-in-Editor restores realtime.
+
+Verified 2026-11-12 (editor log): after `IR.FixedStep 30 10` a 30 Hz sensor rendered frames
+0, 1, 2, ... one per step, and an 8.7 Hz sensor its frame `k` at step `ceil(30 k / 8.7)`
+(steps 4, 7, 11, 14, 18, 21); step `n` logged simulation time `n / 30` exactly; ending Play-in-
+Editor removed the time step after 3486 steps (116.167 s). The install frame itself renders
+frame 0 (simulation time 0 before the first step), so frame 0 is rendered one engine frame
+early; the recorder waits for the first step before warm-up (checkpoint 3). A benchmark run
+under fixed-step time reported every frame as 33.33 ms, because it reads the engine's delta
+time; `IR.Benchmark` now refuses to start while fixed-step time is installed.
+
+### Checkpoint 2: Disk sink and outputs
+
+- Parameter snapshot on `FIRSensorFrame` (the FR-35 metadata fields).
+- `UIRDiskSink`: asynchronous read-back, PNG and EXR through `ImageWriteQueue`, bounded
+  frames in flight (fixed-step: hold the next frame; live: drop and count), `frames.csv`
+  per sensor, `manifest.json` per session, the output layout of `design.md` section 6.4.
+- Settings on `UIRSensorSettings`: output root (`Saved/IRRecordings`), warm-up frames (30),
+  radiometric output on or off.
+- Live capture (FR-37): attach the disk sink on the realtime clock from a console command
+  (`IR.Capture Start|Stop`).
+- Tests: unit tests of the CSV row and manifest formatting; a functional test that writes
+  frames from the test world and compares the EXR's pixels with the radiometric read-back
+  and the PNG's with the display read-back.
+
+Verify: a live capture in Play-in-Editor writes the layout of section 6.4; the EXR opens
+in an image tool with kelvin values; the CSV and manifest hold the documented fields.
+
+### Checkpoint 3: Recorder (render mode)
+
+- `UIRRecorder` (a world subsystem): load the sequence, resolve the sensors, install the
+  fixed-step time step at the output rate (the highest active sensor rate unless
+  overridden), apply the fidelity preset, optionally disable beauty-view world rendering,
+  run warm-up frames, play, write, then restore everything and flush the sinks.
+- Entry points of section 2 item 6.
+- Functional test: the determinism test of section 2 item 3, through the recorder with a
+  scripted driver instead of a sequence.
+
+Verify: an authored sequence renders to disk at 30 Hz with the beauty view on and off;
+the determinism test passes and fails when a deliberately non-deterministic input is added
+(for example a wall-clock offset), then reverted.
+
+### Checkpoint 4: Encoding
+
+- `UIRSensorLocalSettings` (encoder executable, default `ffmpeg` on `PATH`) and the
+  argument templates on `UIRSensorSettings` (H.264 default, H.265 and lossless FFV1
+  presets).
+- After a recording, the encoder runs per sensor on the display sequence; its exit code and
+  output are logged and recorded in the manifest. A missing encoder is a warning, not a
+  failure: the image sequences are the primary output.
+- Unit tests of the template expansion.
+
+Verify: an MP4 is produced from a recording (reference machine: ffmpeg 7.1.1, essentials
+build, on `PATH`); a missing encoder leaves the image sequences and logs the reason.
+
+### Checkpoint 5: Acceptance and sign-off
+
+- A Take Recorder take of a live flight renders in render mode to a 30 Hz PNG, EXR, and
+  CSV sequence with a manifest; rendered twice, the radiometric frames are identical.
+- The display sequence encodes to MP4.
+- A 60-second, 30 Hz H30T recording at Standard fidelity, with the beauty view disabled,
+  finishes in at most 6 minutes (NFR-3), read from its manifest.
+- Documentation: `design.md` sections 5, 6, 8.1, 14, and 15; `asset-reference.md`;
+  `requirements.md`; `README.md`; this plan's sign-off.
+
+## 5. Scope boundaries
+
+Out of scope: recording in packaged builds, live encoding and streaming, the Movie Render
+Queue adapter (all `backlog.md`); the noise-free temperature channel (section 2 item 1);
+cross-GPU tolerance (section 2 item 5); image baselines across commits (`backlog.md`).
+
+## 6. Status
+
+| Checkpoint | Status |
+| --- | --- |
+| 1. Fixed-step clock and spikes | Verified; benchmark guard added, awaiting build |
+| 2. Disk sink and outputs | Planned |
+| 3. Recorder (render mode) | Planned |
+| 4. Encoding | Planned |
+| 5. Acceptance and sign-off | Planned |

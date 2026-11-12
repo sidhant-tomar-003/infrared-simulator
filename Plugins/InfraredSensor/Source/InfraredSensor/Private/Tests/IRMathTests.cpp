@@ -135,6 +135,39 @@ bool FIRClockFrameIndexTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRClockStepTimeTest, "InfraredSensor.Clock.StepTime", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIRClockStepTimeTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("step 0 is time 0"), FIRTiming::StepTime(0, 30.0), 0.0);
+	TestEqual(TEXT("before the first step is time 0"), FIRTiming::StepTime(-1, 30.0), 0.0);
+	TestEqual(TEXT("non-positive rate"), FIRTiming::StepTime(10, 0.0), 0.0);
+	TestEqual(TEXT("30 steps at 30 Hz is one second"), FIRTiming::StepTime(30, 30.0), 1.0);
+
+	// Over one hour of fixed steps the frame index of a sensor at the output rate equals the step
+	// index exactly, and a sensor at a divisor of the output rate holds each frame for
+	// OutputRate / SensorRate steps.
+	struct FCase
+	{
+		double OutputRate;
+		double SensorRate;
+	};
+	const FCase Cases[] = { { 30.0, 30.0 }, { 60.0, 60.0 }, { 60.0, 30.0 }, { 60.0, 15.0 }, { 30.0, 10.0 }, { 60.0, 20.0 } };
+	for (const FCase& Case : Cases)
+	{
+		const int64 Steps = static_cast<int64>(3600.0 * Case.OutputRate);
+		const int64 Ratio = static_cast<int64>(Case.OutputRate / Case.SensorRate);
+		bool bExact = true;
+		for (int64 Step = 0; Step <= Steps; ++Step)
+		{
+			bExact &= (FIRTiming::FrameIndex(FIRTiming::StepTime(Step, Case.OutputRate), Case.SensorRate) == Step / Ratio);
+		}
+		TestTrue(*FString::Printf(TEXT("one hour at %.0f Hz output, %.0f Hz sensor: frame index is step / %lld"), Case.OutputRate, Case.SensorRate, Ratio), bExact);
+	}
+	TestEqual(TEXT("one hour at 30 Hz is exact"), FIRTiming::StepTime(108000, 30.0), 3600.0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRIntegrationBlockTest, "InfraredSensor.Integration.Blocks", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FIRIntegrationBlockTest::RunTest(const FString& Parameters)

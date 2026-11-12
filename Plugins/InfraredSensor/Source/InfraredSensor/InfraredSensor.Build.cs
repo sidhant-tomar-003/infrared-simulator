@@ -19,6 +19,7 @@ public class InfraredSensor : ModuleRules
 			"Engine",
 			"EnhancedInput",
 			"InputCore", // EKeys, for the input mapping asset test
+			"MovieScene", // FTrackInstancePropertyBindings, for the Sequencer write-through test
 			"RenderCore",
 			"RHI",
 			"Projects",

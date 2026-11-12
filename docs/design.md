@@ -59,7 +59,7 @@ palette applied. The two-stage split removes these limits.
 | `AIRThermalEnvironment` | Actor, one per world | World parameters, writes `MPC_IRWorld`, builds the shared class lookup texture. Placeable and animatable in Sequencer. | Built (Phase 3, checkpoint 4); Sequencer keys in checkpoint 5 |
 | `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Built (Phase 3, checkpoint 3; realtime mode) |
 | `UIRSensorInputComponent` | Actor component | Default live controls: Enhanced Input actions to the active sensor's API (section 7.3). | Built (Phase 3, checkpoint 5B) |
-| `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Planned (Phase 5) |
+| `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Built (Phase 5, checkpoint 1) |
 | `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
 | `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
 | `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4); disk sink Phase 5 |
@@ -486,7 +486,13 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
 - **Realtime.** Engine time.
 - **Fixed-step (Phase 5).** `UIRFixedStepTimeStep`, an engine custom time step installed for
   the duration of render mode, sets each tick's delta to one output frame interval and does
-  not wait for the wall clock. Movie Render Queue drives time the same way, through its own
+  not wait for the wall clock. While it is installed, simulation time is its step index times
+  the interval (`FIRTiming::StepTime`), counted rather than summed from single-precision
+  world deltas, so the frame index of a sensor at the output rate equals the step index
+  exactly; it starts at 0 on the first frame after installation, so a recording's frame
+  indices, and so its noise, do not depend on when in the session it started. It removes
+  itself when a Play-in-Editor session ends. `IR.FixedStep <RateHz>` installs it by hand
+  (`IR.FixedStep 0` restores realtime). Built (checkpoint 1). Movie Render Queue drives time the same way, through its own
   custom time step that replays precomputed frame timings. The output interval is one over
   the highest active sensor rate; a slower sensor holds frames and writes only when its
   frame index advances.
@@ -520,7 +526,9 @@ reproduces zoom, palette, ambient, and other changes.
 
 ### 6.2 Render mode
 
-`UIRRecorder` runs a recording:
+`UIRRecorder` runs a recording, started from the console (`IR.Record <Sequence>
+[Fidelity=...] [Rate=...] [BeautyView=0|1]`) or from Blueprint, in Play-in-Editor or
+`-game` (editor builds; packaged recording is in `backlog.md`):
 
 1. Load the sequence and level; resolve the sensors to record.
 2. Install the fixed-step time step at the output rate; apply the fidelity preset.
@@ -563,10 +571,14 @@ pose, a parameter snapshot, and the stage 2 targets.
 ```
 
 - **Display.** 8-bit PNG, palette applied, detector resolution.
-- **Radiometric.** 32-bit float EXR, ZIP compression. Channels: R apparent temperature with
-  noise (K), G class ID, B range (m), A apparent temperature without noise (K). Uncompressed,
-  a 1280×1024 frame is 21 MB; a setting reduces the channel set or disables radiometric
-  output.
+- **Radiometric.** 32-bit float EXR, ZIP compression (the engine's EXR writer stores 32-bit
+  float data as `FLOAT` channels and compresses with ZIP unless asked for no compression).
+  Channels: R apparent temperature with noise (K), G class ID, B range (m); A is reserved
+  and written as 1, so a later channel there leaves the layout unchanged. The noise-free
+  temperature is not written (it needs a further stage 2 draw; `backlog.md`); it is
+  recoverable from the noise, a function of detector position, frame index, and seed
+  (`FIRNoise`, both recorded in `frames.csv`), or by rendering the same take with NETD 0.
+  Uncompressed, a 1280×1024 frame is 21 MB; a setting disables radiometric output.
 - **Metadata.** `frames.csv`, one row per written frame: `frame_index`, `sim_time_s`,
   `pos_x_cm`, `pos_y_cm`, `pos_z_cm`, `pitch_deg`, `yaw_deg`, `roll_deg`, `hfov_deg`,
   `detector_x`, `detector_y`, `supersample_k`, `frame_rate_hz`, `provider`, `profile`,
@@ -651,7 +663,8 @@ defaults equal the default sensor preset (`BosonPlus640_50`) at Preview fidelity
 
 ### 7.2 Runtime control API
 
-Status: Built (Phase 3, checkpoint 5); Sequencer write-through is verified in Phase 5.
+Status: Built (Phase 3, checkpoint 5); Sequencer write-through verified by test (Phase 5,
+checkpoint 1).
 
 Each parameter has one validated setter, a `BlueprintCallable` function that is also the
 property's `BlueprintSetter`, so Blueprint writes go through it. A setter clamps to the
@@ -659,7 +672,12 @@ documented range, ignores non-finite input (`FIRParamRange::ClampFinite`), appli
 next sensor frame, and raises `OnSettingsChanged` when the value changes. Getters are
 `BlueprintPure`. Animatable properties are `Interp`, so Sequencer keys them. Sequencer
 calls a function named `Set` plus the property name when one exists, which these setters
-are; whether it does so for every type is checked in Phase 5. Writes that bypass the setters
+are (`FTrackInstancePropertyBindings`; the engine writes the property directly only when no
+such function exists). `InfraredSensor.Sequencer.Setters` checks that every `Interp`
+property of the sensor and the environment has that setter with a parameter of its type,
+and that Sequencer's binding code reaches it for float, int32, and enum values. Take
+Recorder records `Interp` properties of these types by default (its generic property
+recorder), so a take reproduces them. Writes that bypass the setters
 (the details panel, Sequencer without a setter) are clamped again when the sensor renders, so
 no path reaches the shaders out of range.
 
@@ -892,7 +910,10 @@ Status: Built (Phase 3: resolution sweep in checkpoint 2, preset sweep and textu
 checkpoint 6).
 
 `UIRBenchmarkSubsystem` runs a sweep during play, started from the console. It acts on the
-first `UIRSensorComponent` in the world:
+first `UIRSensorComponent` in the world. It refuses to start while fixed-step time is
+installed (section 5.2), because it reads frame times from the engine's delta time, which
+fixed-step time replaces with the fixed interval (found in Phase 5, checkpoint 1, when a
+sweep under `IR.FixedStep 30` reported every frame as 33.33 ms):
 
 - `IR.Benchmark [MeasuredFrames=300] [WarmupFrames=60]`, the resolution sweep: detector
   resolutions 640×512, 1280×1024, and 2560×2048 at `k = 1`, each with the capture untrimmed
@@ -961,13 +982,14 @@ Plugins/InfraredSensor/
               InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h,
               IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
               IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h, IRSensorSettings.h,
-              IRSensorInputComponent.h, IRContent.h
+              IRSensorInputComponent.h, IRContent.h, IRFixedStepTimeStep.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
               IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
               IRDisplayWidget.cpp, IRSensorSettings.cpp, IRSensorInputComponent.cpp,
               Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
               Tests/IRMathTests.cpp, Tests/IRSensorControlTests.cpp,
-              Tests/IRAssetTests.cpp, Tests/IRFunctionalTests.cpp
+              IRFixedStepTimeStep.cpp, Tests/IRAssetTests.cpp,
+              Tests/IRFunctionalTests.cpp, Tests/IRSequencerTests.cpp
   Content/
     MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
     Scenarios/DT_Scenario_Forest, Sensors/DT_SensorPresets, Input/IMC_IRSensorDefault,
@@ -976,8 +998,7 @@ Plugins/InfraredSensor/
 
 Planned:
 
-- Source: `IRDiskSink`, `IRRecorder`, `IRFixedStepTimeStep`, `IRSensorLocalSettings`
-  (Phase 5).
+- Source: `IRDiskSink`, `IRRecorder`, `IRSensorLocalSettings` (Phase 5).
 - Content: `MF_IRAuthoredThermal` (Phase 6).
 - Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
   4); `DeveloperSettings` (built, 5A); `EnhancedInput` (built, 5B; the plugin descriptor
@@ -1013,8 +1034,8 @@ automation tests (NFR-8).
 
 - **Unit tests** (pure C++, `InfraredSensor.*`): FOV, palette and mapping, class lookup
   packing, PCG hash determinism and distribution, Box-Muller statistics, detector
-  integration weights, frame-index computation, time-step-aware filters, setter clamping,
-  preset parsing.
+  integration weights, frame-index computation, fixed-step time, time-step-aware filters,
+  setter clamping, Sequencer write-through to the setters, preset parsing.
 - **Load-and-assert tests** (editor required, `InfraredSensor.Assets.*`, built in Phase 4):
   default asset paths; `MPC_IRWorld` parameter names; each material's domain, blendable
   location or shading model, exact parameter set, Custom node include, and collection
@@ -1186,3 +1207,10 @@ automation tests (NFR-8).
   came after the materials had loaded, so each material dropped its include from its cached
   data and edits to the `.ush` files stopped invalidating its shaders (found in the editor
   log during Phase 4 checkpoint 2).
+- **2026-11-08** In fixed-step mode simulation time is the step count times the interval,
+  starting at 0 when the time step is installed, rather than the world's summed time: exact,
+  and a recording's frame indices and noise do not depend on when it started.
+- **2026-11-08** The radiometric EXR holds temperature with noise, class ID, and range; its
+  A channel is reserved. The noise-free temperature is deferred (`backlog.md`).
+- **2026-11-08** Recording is started by `IR.Record` or Blueprint in Play-in-Editor or `-game`;
+  its determinism is tested in the gate by recording a scripted scene twice (Phase 5).

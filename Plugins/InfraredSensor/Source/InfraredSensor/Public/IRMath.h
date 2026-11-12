@@ -79,6 +79,20 @@ struct FIRTiming
      */
 	static constexpr double FrameIndexEpsilon = 1.0e-3;
 
+	/**
+	 * Simulation time of fixed step StepIndex at RateHz (docs/design.md section 5.2): StepIndex /
+	 * RateHz, computed from the count rather than summed, so FrameIndex at the same rate returns
+	 * StepIndex exactly. Returns 0 for negative steps or a non-positive rate.
+	 */
+	static double StepTime(int64 StepIndex, double RateHz)
+	{
+		if (StepIndex <= 0 || !(RateHz > 0.0))
+		{
+			return 0.0;
+		}
+		return static_cast<double>(StepIndex) / RateHz;
+	}
+
 	/** floor(SimTime * FrameRate), with the tolerance above. Returns 0 for non-positive inputs. */
 	static int64 FrameIndex(double SimTimeSeconds, double FrameRateHz)
 	{
