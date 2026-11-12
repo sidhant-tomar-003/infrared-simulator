@@ -21,8 +21,11 @@ enum class EIRRecordingMode : uint8
 /** Options of one recording session. */
 struct FIRDiskSinkOptions
 {
-	/** Session folder suffix and the manifest's "source": a sequence path or a capture label. */
+	/** Session folder suffix, and the manifest's "source" when Source is empty. */
 	FString Label = TEXT("Capture");
+
+	/** The manifest's "source": the recorded sequence's path; empty uses Label. */
+	FString Source;
 
 	/** Folder that receives the session folder; empty uses UIRSensorSettings (Saved/IRRecordings by default). */
 	FString OutputRoot;
@@ -66,8 +69,12 @@ public:
 	/** Writes the frames whose read-back has completed. */
 	void Tick();
 
-	/** Stops taking frames, writes every frame still in flight, waits for the files, and completes the manifest. */
-	void End();
+	/**
+	 * Stops taking frames, writes every frame still in flight, waits for the files, and completes
+	 * the manifest with Status: "complete" when the session ran to its end, "stopped" when it was
+	 * cut short (docs/design.md section 6.4).
+	 */
+	void End(const FString& Status = TEXT("complete"));
 
 	bool IsRecording() const
 	{

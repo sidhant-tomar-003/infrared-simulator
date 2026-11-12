@@ -258,6 +258,16 @@ public:
 	 */
 	bool RenderFrameNow(int64 FrameIndex);
 
+	/**
+	 * Forgets the last frame index rendered, so the next clock-driven tick renders whatever its
+	 * frame index. The recorder calls it when simulation time restarts at 0, so the recording's
+	 * frame 0 renders even when the sensor last rendered a frame 0 during warm-up.
+	 */
+	void ResetFrameCadence()
+	{
+		LastFrameIndex = -1;
+	}
+
 	/** Display output: palette applied, detector resolution. Null before BeginPlay. */
 	UFUNCTION(BlueprintPure, Category = "IR Sensor|Output")
 	UTextureRenderTarget2D* GetDisplayTarget() const

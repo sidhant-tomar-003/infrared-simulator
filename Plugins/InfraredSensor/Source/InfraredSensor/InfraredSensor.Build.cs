@@ -23,7 +23,8 @@ public class InfraredSensor : ModuleRules
 			"ImageWriteQueue", // asynchronous PNG and EXR writing (disk sink)
 			"InputCore", // EKeys, for the input mapping asset test
 			"Json", // manifest.json
-			"MovieScene", // FTrackInstancePropertyBindings, for the Sequencer write-through test
+			"LevelSequence", // the recorder's sequence player
+			"MovieScene", // playback positions; FTrackInstancePropertyBindings for the Sequencer write-through test
 			"RenderCore",
 			"RHI",
 			"Projects",

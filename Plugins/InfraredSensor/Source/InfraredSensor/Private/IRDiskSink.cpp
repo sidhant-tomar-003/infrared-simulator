@@ -28,16 +28,25 @@
 #include <atomic>
 
 /**
- * One frame on its way from the GPU to disk. The game thread fills the record and enqueues the
- * copy; a render-thread poll copies the read-back into the pixel arrays and marks the slot
- * ready; the game thread then writes it and frees the slot. Shared with render commands, so it
- * outlives any command still holding it.
+ * One frame on its way from the GPU to disk. The game thread fills the record, marks the slot
+ * queued, and enqueues the copy; the copy command marks it copying once the copy is recorded; a
+ * render-thread poll copies the read-back into the pixel arrays and marks the slot ready; the
+ * game thread then writes it and frees the slot. Shared with render commands, so it outlives
+ * any command still holding it.
+ *
+ * Queued exists because a slot is reused: a poll enqueued while the slot held the previous
+ * frame can run after the game thread has reused the slot but before the new copy command.
+ * Its read-back is still the previous frame's and reports ready, so a poll that accepted a
+ * queued slot would write the previous frame's pixels under the new frame's index (seen in
+ * Play-in-Editor, 2026-11-12). Polls accept only copying slots, and render commands run in
+ * order, so a poll that sees copying runs after this frame's copy.
  */
 struct UIRDiskSink::FReadbackSlot
 {
 	enum EState : int32
 	{
 		Free,
+		Queued,
 		Copying,
 		Ready
 	};
@@ -200,7 +209,7 @@ bool UIRDiskSink::Begin(const FIRDiskSinkOptions& InOptions, const TArray<UIRSen
 	Summary = FIRRecordingSummary();
 	Summary.Status = TEXT("recording");
 	Summary.Mode = Options.Mode == EIRRecordingMode::FixedStep ? TEXT("fixed-step") : TEXT("live");
-	Summary.Source = Options.Label;
+	Summary.Source = Options.Source.IsEmpty() ? Options.Label : Options.Source;
 	Summary.PluginVersion = IRDiskSinkPrivate::PluginVersion();
 	Summary.EngineVersion = FEngineVersion::Current().ToString();
 	Summary.OutputRateHz = Options.OutputRateHz;
@@ -240,7 +249,7 @@ void UIRDiskSink::OnSensorFrame(const FIRSensorFrame& Frame)
 	Slot->Record.Settings = Frame.Settings;
 	Slot->Size = FIntPoint(Frame.RadiometricTarget->SizeX, Frame.RadiometricTarget->SizeY);
 	Slot->bRadiometric = Options.bRadiometric;
-	Slot->State = FReadbackSlot::Copying;
+	Slot->State = FReadbackSlot::Queued;
 	State->InFlight.Add(Slot);
 
 	// Queued after the frame's stage 2 draws, so the copy reads this frame before the next
@@ -264,6 +273,8 @@ void UIRDiskSink::OnSensorFrame(const FIRSensorFrame& Frame)
 				}
 				IRDiskSinkPrivate::EnqueueTargetCopy(RHICmdList, RadiometricResource, *Slot->RadiometricReadback, TEXT("IRDiskSinkRadiometric"));
 			}
+			// From here on a poll may read this frame's copy back.
+			Slot->State = FReadbackSlot::Copying;
 		});
 }
 
@@ -315,7 +326,7 @@ void UIRDiskSink::EnqueuePoll()
 	{
 		for (const TSharedPtr<FReadbackSlot, ESPMode::ThreadSafe>& Slot : State->InFlight)
 		{
-			if (Slot->State == FReadbackSlot::Copying)
+			if (Slot->State == FReadbackSlot::Queued || Slot->State == FReadbackSlot::Copying)
 			{
 				Copying.Add(Slot);
 			}
@@ -332,6 +343,7 @@ void UIRDiskSink::EnqueuePoll()
 		{
 			for (const TSharedPtr<FReadbackSlot, ESPMode::ThreadSafe>& Slot : Copying)
 			{
+				// A queued slot's copy has not been recorded yet: its read-back still holds an earlier frame.
 				if (Slot->State != FReadbackSlot::Copying || !Slot->DisplayReadback || !Slot->DisplayReadback->IsReady())
 				{
 					continue;
@@ -454,7 +466,7 @@ bool UIRDiskSink::Drain(double TimeoutSeconds)
 	return true;
 }
 
-void UIRDiskSink::End()
+void UIRDiskSink::End(const FString& Status)
 {
 	if (!bRecording)
 	{
@@ -491,7 +503,7 @@ void UIRDiskSink::End()
 	}
 
 	bRecording = false;
-	Summary.Status = TEXT("complete");
+	Summary.Status = Status;
 	Summary.FinishedUtc = FDateTime::UtcNow();
 	Summary.WallClockSeconds = FMath::Max(FPlatformTime::Seconds() - StartWallSeconds, 1.0e-6);
 	WriteManifest();
@@ -504,7 +516,7 @@ void UIRDiskSink::End()
 		Written += Sensor.FramesWritten;
 		Dropped += Sensor.FramesDropped;
 	}
-	UE_LOG(LogInfraredSensor, Display, TEXT("IR recording complete: %lld frames written, %lld dropped, %.2f s (%.1f frames/s), in %s"), Written, Dropped, Final.WallClockSeconds, static_cast<double>(Written) / Final.WallClockSeconds, *SessionFolder);
+	UE_LOG(LogInfraredSensor, Display, TEXT("IR recording %s: %lld frames written, %lld dropped, %.2f s (%.1f frames/s), in %s"), *Status, Written, Dropped, Final.WallClockSeconds, static_cast<double>(Written) / Final.WallClockSeconds, *SessionFolder);
 
 	// The render thread holds no slot any more (Drain flushed it).
 	FlushRenderingCommands();

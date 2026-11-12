@@ -192,6 +192,51 @@ Verified 2026-11-12 (45 tests passed; sessions `20261112-115435_LiveTest` and
 - Functional test: the determinism test of section 2 item 3, through the recorder with a
   scripted driver instead of a sequence.
 
+- As built: the recorder is part of `UIRRecordingSubsystem` (`StartRecording` with
+  `FIRRecordOptions`, `StopRecording`, `IsRecording`, `OnRecordingFinished`), not a separate
+  `UIRRecorder`: the subsystem already owned and ticked the session's sink, and one owner
+  keeps a recording and a live capture apart (`design.md` section 15). It sets the
+  sequence's time on each step before the actors tick (a player it creates and never
+  starts) rather than letting the player advance by the fixed delta. `IR.Record` takes the
+  sequence as a path, `Frames` without one, and `Rate`, `Fidelity` (`Preview`, `Standard`,
+  `Reference`, `Custom`), `BeautyView`, `Warmup`, and `Label`; `IR.Record Stop` ends early
+  (manifest status `stopped`). Supporting changes: `UIRFixedStepTimeStep::RestartAtZero`,
+  `SetManualStepping` and `AdvanceStep`; `UIRSensorComponent::ResetFrameCadence`; the disk
+  sink's manifest `source` (the sequence path) and end status; module dependency
+  `LevelSequence`. Test: `InfraredSensor.Functional.Determinism` (`design.md` section 14).
+- The install-frame quirk of checkpoint 1 does not reach recordings: simulation time
+  restarts at 0 on the first frame after the warm-up, whatever ran before it.
+- First Play-in-Editor run (2026-11-12): a recording without a sequence lost 125 and 169
+  steps while a second `IR.Record` was typed during it. The engine kept running frames,
+  each advancing the step count, but the play world did not tick its actors (no
+  pre-actor-tick callback) until the command was entered, so no sensor rendered those
+  steps. The recorder now counts the steps itself, one per tick of its world (manual
+  stepping), so frames the world does not tick delay the recording instead of skipping
+  frames. The determinism test is unchanged apart from dropping its `bManualStep` option,
+  which this made unnecessary.
+- Second Play-in-Editor run (2026-11-12): two sequence recordings, and two 300-frame
+  recordings of a static view, gave identical `frames.csv` files but not identical images.
+  Two causes:
+  - A read-back race in the disk sink, now fixed. Some files held the previous frame
+    exactly (run B's frame 51 of the 8.7 Hz sensor equals frame 50 byte for byte; run A's
+    frame 53 equals 52). A poll enqueued while a slot held frame n could run after the slot
+    was reused for frame n + 1 but before that frame's copy; the read-back still held frame
+    n and reported ready. Slots now pass through a queued state, and polls accept only slots
+    whose copy command has run. The functional tests flush the render thread too often to
+    hit it.
+  - Open: on the 640×512 sensor with a static view, 8 pixels (6 of them in mirror-image
+    pairs about the image centre, on the terrain) read one 16-bit float step apart in some
+    frames (frames 1, 4, and 10 of the first eleven in run A), not the same frames in both
+    runs; temperature and class do not change. The whole set flips together, so it is a
+    change of the view or the scene in that frame, not per-pixel noise.
+- Third Play-in-Editor run (2026-11-12, after the race fix; 46 tests passed): two 60-frame
+  static recordings and two sequence recordings. The 8.7 Hz sensor's files and every
+  display PNG are byte-identical between runs; the race is gone. What remains is the range
+  flip above, and only that: on the 30 Hz sensor, 6 of 60 static frames and 25 of 150
+  sequence frames differ, each in 3 to 9 pixels, in the range channel only, by one 16-bit
+  step (8 mm at 14 m, 12.5 cm at 190 m). In the static recordings the same 9 pixels flip
+  together. Cause not yet identified.
+
 Verify: an authored sequence renders to disk at 30 Hz with the beauty view on and off;
 the determinism test passes and fails when a deliberately non-deterministic input is added
 (for example a wall-clock offset), then reverted.
@@ -231,6 +276,6 @@ cross-GPU tolerance (section 2 item 5); image baselines across commits (`backlog
 | --- | --- |
 | 1. Fixed-step clock and spikes | Done |
 | 2. Disk sink and outputs | Done |
-| 3. Recorder (render mode) | Planned |
+| 3. Recorder (render mode) | Built; verification pending |
 | 4. Encoding | Planned |
 | 5. Acceptance and sign-off | Planned |

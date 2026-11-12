@@ -79,6 +79,16 @@ void UIRFixedStepTimeStep::OnWorldCleanup(UWorld* World, bool bSessionEnded, boo
 	}
 }
 
+void UIRFixedStepTimeStep::AdvanceStep()
+{
+	++StepIndex;
+	if (StepsToLog > 0)
+	{
+		--StepsToLog;
+		UE_LOG(LogInfraredSensor, Display, TEXT("Fixed step %lld: simulation time %.9f s"), StepIndex, GetSimTimeSeconds());
+	}
+}
+
 bool UIRFixedStepTimeStep::UpdateTimeStep(UEngine* InEngine)
 {
 	// Same sequence as UMoviePipelineCustomTimeStep: last time, then a fixed delta, without
@@ -86,12 +96,10 @@ bool UIRFixedStepTimeStep::UpdateTimeStep(UEngine* InEngine)
 	FApp::UpdateLastTime();
 	FApp::SetDeltaTime(1.0 / RateHz);
 	FApp::SetCurrentTime(FApp::GetCurrentTime() + FApp::GetDeltaTime());
-	++StepIndex;
-
-	if (StepsToLog > 0)
+	if (!bManualStepping)
 	{
-		--StepsToLog;
-		UE_LOG(LogInfraredSensor, Display, TEXT("Fixed step %lld: simulation time %.9f s"), StepIndex, GetSimTimeSeconds());
+		// Under manual stepping the owner counts the steps (SetManualStepping).
+		AdvanceStep();
 	}
 
 	// False: the engine does not run its own time step, which would overwrite these timings.

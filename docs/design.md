@@ -60,10 +60,9 @@ palette applied. The two-stage split removes these limits.
 | `UIRSimClockSubsystem` | World subsystem | Simulation time and per-sensor frame index. | Built (Phase 3, checkpoint 3; realtime mode) |
 | `UIRSensorInputComponent` | Actor component | Default live controls: Enhanced Input actions to the active sensor's API (section 7.3). | Built (Phase 3, checkpoint 5B) |
 | `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Built (Phase 5, checkpoint 1) |
-| `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
 | `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
 | `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4; disk sink, Phase 5 checkpoint 2) |
-| `UIRRecordingSubsystem` | World subsystem | Owns and ticks the running recording session; live capture (`IR.Capture`). | Built (Phase 5, checkpoint 2) |
+| `UIRRecordingSubsystem` | World subsystem | Owns and ticks the running recording session. Render mode (`IR.Record`, `StartRecording`): fixed-step time, fidelity, beauty view, warm-up, sequence playback, restore. Live capture (`IR.Capture`). | Built (live capture, Phase 5 checkpoint 2; render mode, checkpoint 3); encoding checkpoint 4 |
 | `FIRRecordingFormat` (`IRRecordingFormat.h`) | Pure helper | Recording file names, `frames.csv`, the 8-bit display value, `manifest.json`. | Built (Phase 5, checkpoint 2) |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow`, `EIRPalette`, `EIRFidelity` (`IRSensorTypes.h`) | Struct, enums | Sensor preset rows; palette; fidelity presets. | Built (Phase 3, checkpoint 5A) |
@@ -494,7 +493,14 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
   exactly; it starts at 0 on the first frame after installation, so a recording's frame
   indices, and so its noise, do not depend on when in the session it started. It removes
   itself when a Play-in-Editor session ends. `IR.FixedStep <RateHz>` installs it by hand
-  (`IR.FixedStep 0` restores realtime). Built (checkpoint 1). Movie Render Queue drives time the same way, through its own
+  (`IR.FixedStep 0` restores realtime). Built (checkpoint 1). The recorder installs it for
+  a recording and, after its warm-up frames, makes the current step step 0
+  (`RestartAtZero`), so a recording's frame 0 is the first written frame whatever ran
+  before it (checkpoint 3). The recorder also counts the steps itself (manual stepping,
+  `SetManualStepping` and `AdvanceStep`): engine frames still get the fixed delta, but a
+  step is a tick of the recording world's actors, so a frame in which that world does not
+  tick (paused, for example) consumes no step. Installed by hand, the time step counts
+  every engine frame, ticked or not. Movie Render Queue drives time the same way, through its own
   custom time step that replays precomputed frame timings. The output interval is one over
   the highest active sensor rate; a slower sensor holds frames and writes only when its
   frame index advances.
@@ -511,12 +517,20 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
 - Stateful effects (detector response, gain-control smoothing, fixed-pattern drift) use
   time-step-aware formulas and reset at the start of a recording.
 - A fixed-step render of the same sequence, presets, and seed reproduces the same
-  radiometric frames on the same machine and build (NFR-7). Across GPUs and drivers, output
-  is compared within a tolerance.
+  radiometric frames on the same machine and build (NFR-7). The functional test
+  `InfraredSensor.Functional.Determinism` records a scripted scene twice through the
+  recorder and requires byte-identical PNG and EXR files and identical `frames.csv` rows
+  (section 14). Across GPUs and drivers, output is to be compared within a tolerance, not
+  yet measured (`backlog.md`).
+- Anything that moves by the world's own time rather than the sequence (a looping
+  material, a particle system, a Blueprint timeline started at begin play) is reproduced
+  only if the recording starts at the same world time; render-mode recordings should be
+  driven by the sequence.
 
 ## 6. Recording and replay
 
-Status: Planned (Phase 5).
+Status: Built (Phase 5): disk sink and live capture (checkpoint 2), render mode
+(checkpoint 3). Planned: encoding (checkpoint 4).
 
 ### 6.1 Drivers
 
@@ -528,18 +542,57 @@ reproduces zoom, palette, ambient, and other changes.
 
 ### 6.2 Render mode
 
-`UIRRecorder` runs a recording, started from the console (`IR.Record <Sequence>
-[Fidelity=...] [Rate=...] [BeautyView=0|1]`) or from Blueprint, in Play-in-Editor or
-`-game` (editor builds; packaged recording is in `backlog.md`):
+Status: Built (Phase 5, checkpoint 3), in `UIRRecordingSubsystem`.
 
-1. Load the sequence and level; resolve the sensors to record.
-2. Install the fixed-step time step at the output rate; apply the fidelity preset.
-3. Optionally disable beauty-view world rendering (`UGameViewportClient`
-   `bDisableWorldRendering`), giving the GPU to the sensors.
-4. Run warm-up frames (setting, default 30), which are not written, so texture streaming
-   and other caches settle.
-5. Play the sequence; on each sensor frame, pass the frame to the sinks.
-6. At the end, restore the time step and settings, flush the sinks, and run the encoder.
+A recording is started from the console or from Blueprint (`StartRecording` with
+`FIRRecordOptions`) in Play-in-Editor or `-game` (editor builds; packaged recording is in
+`backlog.md`):
+
+```
+IR.Record [<Sequence>] [Frames=N] [Rate=Hz] [Fidelity=Preview|Standard|Reference|Custom]
+          [BeautyView=0|1] [Warmup=N] [Label=Name]
+IR.Record Stop
+```
+
+`<Sequence>` is a level sequence's object or package path, or a reference copied from the
+Content Browser. Without a sequence the recorder records `Frames` frames (default 300) of
+whatever the world does. `Rate` defaults to the highest frame rate among the sensors,
+`Fidelity` to `Custom` (each sensor keeps its supersample factor), `BeautyView` to 1, and
+`Warmup` to the `WarmupFrames` setting. `OnRecordingFinished` reports the end to Blueprint.
+
+1. Every sensor in the world that has begun play is recorded; sensors spawned later are
+   not.
+2. The recorder creates its own player for the sequence (`ULevelSequencePlayer`, never
+   started, so it does not advance on its own); the recording covers the playback range,
+   `floor(duration * rate)` frames. Without a sequence, the frame count is given. The
+   sequence's bindings resolve in the play world as for any level sequence actor; the same
+   sequence should not also play from an auto-play actor in the level.
+3. It installs the fixed-step time step at the output rate, applies the fidelity preset to
+   each sensor, and, with `BeautyView=0`, sets the game viewport's
+   `bDisableWorldRendering`, leaving the GPU to the sensor captures.
+4. Warm-up frames run in fixed-step time with the sequence on its first frame; nothing is
+   written, so texture streaming and other caches settle.
+5. On the next frame simulation time restarts at 0 (`RestartAtZero`), each sensor forgets
+   its last frame index (`ResetFrameCadence`), and the disk sink starts in fixed-step mode
+   (section 6.3). For each step n, before the world's actors tick
+   (`FWorldDelegates::OnWorldPreActorTick`), the recorder moves the sequence to
+   `start + n / rate`: a jump at step 0, then playback from the previous step, so event keys
+   in between fire. Sequence evaluation is synchronous there, so the sensors, which tick in
+   `TG_PostUpdateWork`, render the scene at that time. A sensor slower than the output rate
+   writes only when its frame index advances.
+6. On the step after the last frame, the sink writes every frame in flight and completes
+   the manifest (`complete`), and the recorder removes the time step, restores the sensors'
+   supersample factors and the beauty view, and stops its sequence player at the current
+   time (actors keep their last evaluated state). `IR.Record Stop`, the end of play, or
+   another time step replacing the recorder's ends the recording early, and the manifest
+   says `stopped`.
+
+The output rate is fixed for the recording; a sequence key that changes a sensor's frame
+rate takes effect within it, but steps stay at the output rate. Steps count ticks of the
+world's actors, so pausing the game (or anything else that stops the world ticking) delays
+the recording without skipping frames. A recording and a live capture do not run together in one
+world. The benchmark refuses to start while fixed-step time is installed, so during a
+recording, and a recording refuses to start during the benchmark.
 
 ### 6.3 Sinks
 
@@ -559,7 +612,8 @@ pose, a parameter snapshot, and the stage 2 targets.
   on the render thread right after the frame's stage 2 draws, a copy of the display and
   radiometric targets into an `FRHIGPUTextureReadback` (through a render-graph copy pass, so
   the targets are in the right state). A render-thread poll copies a finished read-back into
-  memory without waiting on the GPU; the game thread then writes the frames of each sensor
+  memory without waiting on the GPU, and accepts a slot only once that frame's copy command
+  has run (a reused slot's read-back still reports the previous frame as ready); the game thread then writes the frames of each sensor
   in order: the PNG and EXR through the engine's image write queue, and a row of
   `frames.csv`. A bounded number of frames is in flight per sensor (`FramesInFlight`,
   default 4). In fixed-step mode a full queue holds the frame until the oldest is written,
@@ -608,8 +662,9 @@ pose, a parameter snapshot, and the stage 2 targets.
   world has no environment, and `profile` reads `none`. Simulation time has nine decimals,
   positions four, other decimals six.
 - **Manifest.** `manifest.json`, written when the session starts (`status` `recording`) and
-  completed when it ends (`complete`): `manifest_version`, `mode` (`live` or `fixed-step`),
-  `source` (sequence path or capture label), plugin and engine versions, `output_rate_hz`,
+  completed when it ends (`complete`, or `stopped` for a render-mode recording cut short):
+  `manifest_version`, `mode` (`live` or `fixed-step`), `source` (the sequence's object path,
+  or the label), plugin and engine versions, `output_rate_hz`,
   `radiometric`, `frames_in_flight`, start and finish times (UTC), and per sensor its name,
   actor, parameters at the start (preset, detector, `k`, rate, field of view, provider,
   profile, ambient, NETD, gain, level, span, palette, seed, trim), frames written and
@@ -720,7 +775,8 @@ on the environment's next tick.
 
 `RenderFrameNow(FrameIndex)` (C++) renders one sensor frame for an explicit frame index,
 whatever the clock says, and leaves the clock-driven cadence unchanged. The functional tests
-use it now and the Phase 5 recorder will.
+use it. The recorder renders through the clock instead (section 6.2); `ResetFrameCadence`
+makes the next clock-driven tick render whatever its frame index.
 
 ### 7.3 Input bindings
 
@@ -999,7 +1055,7 @@ rows is the capture saving. Measured medians replace the estimates in section 10
 
 ## 12. Plugin layout
 
-Built (Phases 1 and 2, and Phase 3 so far):
+Built (Phases 1 to 4, and Phase 5 so far):
 
 ```
 Plugins/InfraredSensor/
@@ -1034,12 +1090,14 @@ Plugins/InfraredSensor/
 
 Planned:
 
-- Source: `IRRecorder`, `IRSensorLocalSettings` (Phase 5).
+- Source: `IRSensorLocalSettings` (Phase 5, checkpoint 4). The recorder planned as
+  `UIRRecorder` is part of `UIRRecordingSubsystem`, which already owned the recording
+  session.
 - Content: `MF_IRAuthoredThermal` (Phase 6).
 - Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
   4); `DeveloperSettings` (built, 5A); `EnhancedInput` (built, 5B; the plugin descriptor
-  declares the Enhanced Input plugin); `TimeManagement`, `ImageWriteQueue`, `LevelSequence`, `MovieScene`
-  (Phase 5). Editor-only integration, if any, goes in a separate `InfraredSensorEditor`
+  declares the Enhanced Input plugin); `MovieScene`, `ImageCore`, `ImageWrapper`,
+  `ImageWriteQueue`, `Json`, `LevelSequence` (built, Phase 5). Editor-only integration, if any, goes in a separate `InfraredSensorEditor`
   module.
 
 The UE project (`.uproject`, `Config/`) is at the repository root. The project-level demo
@@ -1096,7 +1154,14 @@ automation tests (NFR-8).
   targets, neither disturbs the other, and both follow an ambient change. `DiskSink`: six
   frames with noise and edges, written through two read-back slots in fixed-step mode, give
   EXR files equal to the radiometric target, PNG files equal to the 8-bit display value,
-  one `frames.csv` row each in order, and a complete manifest.
+  one `frames.csv` row each in order, and a complete manifest. `Determinism` (Phase 5): a
+  scripted scene (two sensors at 30 and 15 Hz on turning rigs, noise on, a sliding panel
+  with edges in view) is recorded twice through the recorder, each run in a new world, in
+  fixed-step time, one world tick per step; the PNG and EXR files are byte-identical between
+  runs and consecutive EXR frames differ, `frames.csv` is identical and holds frame n at
+  simulation time n / rate from 0 after the warm-up (8 frames at 30 Hz, 4 at 15 Hz), the
+  fidelity preset applies during the recording and is restored after it, and the time step
+  is removed. Only this test ticks its world.
 - **Benchmark** (section 10.3): performance figures for NFR-3.
 - **Gate.** The engine-backed `pre-push` gate (Phase 4, `ci-plan.md` section 2) compiles the
   editor target and runs the unit, load-and-assert, and functional tests, in about a minute
@@ -1254,3 +1319,9 @@ automation tests (NFR-8).
   A channel is reserved. The noise-free temperature is deferred (`backlog.md`).
 - **2026-11-08** Recording is started by `IR.Record` or Blueprint in Play-in-Editor or `-game`;
   its determinism is tested in the gate by recording a scripted scene twice (Phase 5).
+- **2026-11-12** The recorder is part of `UIRRecordingSubsystem` rather than a separate
+  `UIRRecorder`: the subsystem already owns and ticks the session's sink, and one owner keeps
+  a recording and a live capture from running together. It sets the sequence's time
+  explicitly on each step, before the actors tick, rather than letting the player advance
+  by the fixed delta, so a frame's sequence time is `n / rate` exactly and does not depend
+  on the player's accumulated time.
