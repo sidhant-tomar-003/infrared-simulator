@@ -18,7 +18,13 @@ public class InfraredSensor : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"EnhancedInput",
+			"ImageCore", // FImage, for reading recordings back in tests
+			"ImageWrapper", // EImageFormat; decoding recordings in tests
+			"ImageWriteQueue", // asynchronous PNG and EXR writing (disk sink)
 			"InputCore", // EKeys, for the input mapping asset test
+			"Json", // manifest.json
+			"LevelSequence", // the recorder's sequence player
+			"MovieScene", // playback positions; FTrackInstancePropertyBindings for the Sequencer write-through test
 			"RenderCore",
 			"RHI",
 			"Projects",

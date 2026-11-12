@@ -1,5 +1,6 @@
 #include "IRBenchmarkSubsystem.h"
 
+#include "IRFixedStepTimeStep.h"
 #include "IRSensorComponent.h"
 #include "IRSensorSettings.h"
 #include "IRSensorTypes.h"
@@ -118,6 +119,13 @@ bool UIRBenchmarkSubsystem::StartBenchmark(EIRBenchmarkMode InMode, int32 InMeas
 	if (bRunning)
 	{
 		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Benchmark: a sweep is already running."));
+		return false;
+	}
+	if (UIRFixedStepTimeStep::GetActive())
+	{
+		// Frame times come from the engine's delta time, which fixed-step time replaces with the
+		// fixed interval, so every frame would read as exactly one interval.
+		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Benchmark: fixed-step time is installed, so frame times would read as the fixed interval. Run IR.FixedStep 0 first."));
 		return false;
 	}
 

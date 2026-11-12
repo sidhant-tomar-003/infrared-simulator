@@ -24,12 +24,13 @@ forest for wildfire detection, wildlife spotting, and similar tasks.
 
 ## Status
 
-Phases 1 (capture and IR rendering), 2 (stencil-class provider and forest profile), 3
-(two-stage pipeline, sensor component and world environment, runtime control, presets, and
-benchmark), and 4 (the engine-backed verification gate: build, unit, asset, and GPU
-functional tests on every push that changes engine files) are complete; the sign-offs are
-in `docs/phase-3-plan.md` section 6 and `docs/phase-4-plan.md` section 7. Phase 5
-(recording and replay) is next. The roadmap is in `docs/requirements.md` section 5.
+Phases 1 to 5 are complete: capture and IR rendering (1); the stencil-class provider and
+forest profile (2); the two-stage pipeline, sensor component and world environment,
+runtime control, presets, and benchmark (3); the engine-backed verification gate, with
+build, unit, asset, and GPU functional tests on every push that changes engine files (4);
+and recording and replay, with fixed-step render mode, disk output, and encoding (5). The
+sign-offs are in `docs/phase-3-plan.md` section 6, `docs/phase-4-plan.md` section 7, and
+`docs/phase-5-plan.md` section 7. The roadmap is in `docs/requirements.md` section 5.
 
 ## Building and testing
 
@@ -51,6 +52,15 @@ that changes engine files. Details: `docs/standards.md`, "Engine-backed gate".
    sensor, or one by actor tag).
 5. Optional live controls: add an **IR Sensor Input** component to any actor (default keys
    in `docs/asset-reference.md` section 4.2).
+6. Record (Play-in-Editor or `-game`, editor builds). `IR.Record <Level Sequence>` renders
+   every sensor frame by frame in fixed-step time, driven by an authored sequence or a Take
+   Recorder take, to PNG, 32-bit EXR (kelvin, class, range), `frames.csv`, and
+   `manifest.json` under `Saved/IRRecordings`, then encodes each display sequence with
+   ffmpeg (H.264 MP4 by default). Options: `Frames=`, `Rate=`, `Fidelity=`,
+   `BeautyView=0`, `Warmup=`, `Label=`, `Encode=0`; `IR.Record Stop` ends early.
+   `IR.Capture Start|Stop` records on the realtime clock instead, and `IR.Encode`
+   re-encodes a session. Details: `docs/design.md` section 6; taking a live session:
+   `docs/asset-reference.md` section 6.1.
 
 Everything is also controllable from Blueprint and C++ through the sensor's validated
 setters (`docs/design.md` section 7.2). The project needs `r.CustomDepth=3` (custom depth
@@ -61,6 +71,7 @@ with stencil), as set in this project's `Config/DefaultEngine.ini`.
 - `docs/phase-1-plan.md` - Phase 1 implementation plan and as-built notes (historical).
 - `docs/phase-3-plan.md` - Phase 3 checkpoint plan and status.
 - `docs/phase-4-plan.md` - Phase 4 checkpoint plan, as-built notes, and sign-off.
+- `docs/phase-5-plan.md` - Phase 5 checkpoint plan, as-built notes, and verification.
 - `docs/ci-plan.md` - CI/CD plan.
 - `docs/standards.md` - coding, commit, LFS, and CI conventions and the per-check reference.
 - `docs/asset-reference.md` - as-built configuration of the binary assets.

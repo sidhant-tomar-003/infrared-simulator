@@ -225,8 +225,12 @@ truth):
   Material = `M_IRSensorStage`. Both are read at BeginPlay. Default parameters: the
   `BosonPlus640_50` preset at Preview fidelity (`design.md` section 7.1).
 - `UIRSensorSettings` (Project Settings, Plugins, IR Sensor; `Config/DefaultGame.ini`):
-  render-pixel cap 12 MP, preset table `DT_SensorPresets`. Nothing is written to the ini
+  render-pixel cap 12 MP, preset table `DT_SensorPresets`, recording (output root
+  `Saved/IRRecordings`, 30 warm-up frames, radiometric output on, 4 frames in flight), and
+  encoding (preset H.264 MP4, custom arguments and extension). Nothing is written to the ini
   until a value is changed from its C++ default.
+- `UIRSensorLocalSettings` (Editor Preferences, Plugins, IR Sensor (Local); saved per user
+  under `Saved/Config`, git-ignored): encoder executable, `ffmpeg` on `PATH` by default.
 - `AIRThermalEnvironment` ("IR Thermal Environment"): one per level. Default references:
   Scenario Profile = `DT_Scenario_Forest`, World Parameters = `MPC_IRWorld`. Ambient Temp
   default 15 °C.
@@ -236,8 +240,8 @@ truth):
   (required for post-process materials once capture every frame is off, `design.md`
   section 2.2). The sensor captures only when its frame index advances (`design.md` section
   5.1).
-- Runtime targets (C++): signal target RGBA 16-bit float at detector resolution times the
-  supersample factor; radiometric target RGBA 32-bit float and display target RGBA 16-bit
+- Runtime targets (C++): signal target RGBA 32-bit float at detector resolution times the
+  supersample factor (16-bit until Phase 5 checkpoint 4, `design.md` section 3.1); radiometric target RGBA 32-bit float and display target RGBA 16-bit
   float (bilinear) at detector resolution. All three use clamped addressing.
 - Capture configuration (C++): with `bTrimCapture` on (default) the show flags in
   `TrimmedShowFlagNames` (`IRSensorComponent.cpp`) are off, and the capture's post-process
@@ -249,6 +253,48 @@ truth):
   is not a committed asset.
 - `Config/DefaultEngine.ini` sets `r.CustomDepth=3` (custom depth-stencil pass with
   stencil) under `[/Script/Engine.RendererSettings]`, required by the stencil provider.
+
+### 6.1 Recording a take for render mode
+
+Take Recorder (Window, Cinematics, Take Recorder; the engine's Take Recorder plugin, which
+Edit, Plugins enables if the menu entry is missing) records a live session into a Level Sequence that `IR.Record` renders (`design.md`
+sections 6.1 and 6.2). No plugin-specific recording setting is needed: an actor source
+records the actor's and its components' `Interp` properties (the sensor's zoom, NETD,
+gain, level, span, palette, and others; the environment's ambient) and transforms by
+default.
+
+- **Record type.** Take Recorder records actors as spawnables by default (its project
+  setting Record to Possessable is off). A spawnable take replays a copy of the actor, so
+  the level then holds the original sensor and the replayed copy, and the recorder writes
+  both (it gathers sensors after placing the sequence on its first frame). Setting the
+  source's Record Type to Possessable makes the take drive the placed actor itself.
+- **Possession.** A rig that the player possesses during the take must not be possessed
+  during the render (for example Auto Possess Player set to Disabled for the render), or
+  input and the sequence both move it.
+- **Rendering.** In Play-in-Editor, `IR.Record <take>`, with the take's path from the
+  Content Browser's Copy Reference (takes are saved under `/Game/Cinematics/Takes` by
+  default). The take must not also play from an auto-play actor.
+
+Observed during the Phase 5 acceptance (2026-11-12):
+
+- **Rig.** A flyable rig is a pawn with movement and input bindings, for example a
+  Blueprint of `DefaultPawn` with an IR Sensor component, Use Controller Rotation Pitch and
+  Yaw on so the sensor follows the mouse in both axes, and Auto Possess Player set to
+  Player 0 for the take. A Blueprint of plain `Pawn` has neither and does not move.
+- **Sequencer during the take.** Take Recorder opens the take in Sequencer when recording
+  starts, which takes keyboard focus from the Play-in-Editor window (Shift+F1, then a click
+  in the game window, returns it). With a possessable source, Sequencer also evaluates the
+  take on the actor being flown, which pulls it back every frame and overwrites the
+  sensor's keyed properties. Recording as a spawnable, or with Sequencer closed, avoids it.
+- **Live controls.** `UIRSensorInputComponent` drives one active sensor: the first whose
+  actor carries its Sensor Tag, or the first in the world. A rig's sensor is selected with
+  N, or by an IR Sensor Input component on the rig with the rig's tag.
+- **Blueprint changes between take and render.** The first render of the acceptance take
+  recorded an extra sensor component, `TRASH_IRSensorComponent_0`, on the replayed copy: the
+  rig's Blueprint had been recompiled after the take, and the take's spawnable template
+  still held a component replaced by that compile. The second render, in a fresh session,
+  did not. Recompiling a rig's Blueprint between recording a take and rendering it, without
+  restarting the editor, can add such a duplicate sensor.
 
 ## 7. Benchmark map
 

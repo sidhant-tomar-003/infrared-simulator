@@ -1,14 +1,19 @@
 // GPU functional tests (docs/design.md section 14, Phase 4 checkpoint 3). Each test builds a
 // small scene in a transient game world from C++, renders sensor frames on demand
 // (UIRSensorComponent::RenderFrameNow), reads the targets back, and compares them with the C++
-// mirrors of the shaders in IRMath.h. The world is never ticked, so nothing renders between
-// the explicit frames and every frame index is chosen by the test.
+// mirrors of the shaders in IRMath.h. The world is not ticked, so nothing renders between the
+// explicit frames and every frame index is chosen by the test. The exception is the
+// determinism test (Phase 5), which ticks the world so the recorder drives the frames.
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "InfraredScenarioTypes.h"
 #include "InfraredSensorActor.h"
+#include "IRDiskSink.h"
+#include "IRFixedStepTimeStep.h"
 #include "IRMath.h"
+#include "IRRecordingFormat.h"
+#include "IRRecordingSubsystem.h"
 #include "IRSensorComponent.h"
 #include "IRThermalEnvironment.h"
 #include "Misc/AutomationTest.h"
@@ -20,8 +25,17 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "Dom/JsonObject.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "IImageWrapperModule.h"
+#include "ImageCore.h"
 #include "Math/Float16.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "RenderingThread.h"
 #include "Tests/AutomationCommon.h"
 #include "TextureResource.h"
@@ -39,12 +53,15 @@ constexpr float PanelDistanceCm = 1000.0f;
 constexpr float PanelHalfSizeCm = 4000.0f;
 
 /**
- * Range tolerance beyond one 16-bit float step, as a fraction of the range. On the reference GPU
- * the write to the 16-bit signal target rounds toward zero, so a range reads up to one full step
- * low (half a step on average; docs/design.md section 3.1); this allows for float rounding on
- * top of that. The tests log the mean ratio of measured to expected range.
+ * Range tolerance (NFR-2): a fraction of the range, or RangeFloorMeters where that is larger
+ * (docs/design.md section 3.1). The signal target is 32-bit float, so what remains is the
+ * 32-bit arithmetic of the depth buffer, the engine's depth decode, and the slant-range
+ * formula, measured at up to 2.6e-6 of the range from 600 m to 50 km, and a depth about
+ * 0.8 mm short at 10 to 600 m (cause not identified; up to 1.2 mm of range at the corners of a
+ * 90 degree view). The tests log the mean ratio and the largest relative error.
  */
-constexpr float RangeTolerance = 2.0e-4f;
+constexpr float RangeTolerance = 1.0e-5f;
+constexpr float RangeFloorMeters = 0.002f;
 
 /** Field of view of the test sensors, in degrees. */
 constexpr float FieldOfViewDeg = 90.0f;
@@ -99,7 +116,7 @@ float ClassDeltaT(int32 ClassId)
 	return 0.0f;
 }
 
-/** A value as a 16-bit float holds it: the class lookup and the signal target are 16-bit float. */
+/** A value as a 16-bit float holds it: the class lookup is 16-bit float, so the signal carries offsets at that precision. */
 float Half(float Value)
 {
 	return FFloat16(Value).GetFloat();
@@ -226,12 +243,14 @@ FVector2f TanHalfFovOf(const UIRSensorComponent* Sensor, const FIntPoint& Detect
 
 /**
  * Checks every signal pixel's range for a panel perpendicular to the view axis at DistanceCm,
- * whose depth is the same everywhere, against FIRGeometry::SlantRangeMeters at the pixel centre.
- * Logs the mean ratio of measured to expected range.
+ * whose depth is the same everywhere, against FIRGeometry::SlantRangeMeters at the pixel centre,
+ * within RangeTolerance of the range or RangeFloorMeters, whichever is larger. Logs the mean ratio of measured to expected range and the
+ * largest relative error.
  */
 void ExpectRange(FAutomationTestBase& Test, const FString& What, const FFrame& Frame, float DistanceCm, const FVector2f& TanHalfFov)
 {
 	double RatioSum = 0.0;
+	double MaxRelativeError = 0.0;
 	const auto RangeMatches = [&](int32 X, int32 Y, FString& Detail)
 	{
 		const FVector2f Ndc(
@@ -240,8 +259,8 @@ void ExpectRange(FAutomationTestBase& Test, const FString& What, const FFrame& F
 		const float Expected = FIRGeometry::SlantRangeMeters(DistanceCm, Ndc, TanHalfFov);
 		const float Measured = Frame.SignalAt(X, Y).B;
 		RatioSum += static_cast<double>(Measured) / static_cast<double>(Expected);
-		// One 16-bit float step (the signal target's precision at this range) plus RangeTolerance.
-		const float Tolerance = HalfSpacing(Expected) + RangeTolerance * Expected;
+		MaxRelativeError = FMath::Max(MaxRelativeError, FMath::Abs(static_cast<double>(Measured) - static_cast<double>(Expected)) / static_cast<double>(Expected));
+		const float Tolerance = FMath::Max(RangeTolerance * Expected, RangeFloorMeters);
 		if (FMath::Abs(Measured - Expected) <= Tolerance)
 		{
 			return true;
@@ -250,7 +269,7 @@ void ExpectRange(FAutomationTestBase& Test, const FString& What, const FFrame& F
 		return false;
 	};
 	ExpectEvery(Test, What, Frame.SignalSize, RangeMatches);
-	Test.AddInfo(FString::Printf(TEXT("%s: mean measured / expected range %.6f"), *What, RatioSum / static_cast<double>(Frame.SignalSize.X * Frame.SignalSize.Y)));
+	Test.AddInfo(FString::Printf(TEXT("%s: mean measured / expected range %.9f, largest relative error %.3e"), *What, RatioSum / static_cast<double>(Frame.SignalSize.X * Frame.SignalSize.Y), MaxRelativeError));
 }
 
 /**
@@ -294,7 +313,7 @@ public:
 		{
 			return false;
 		}
-		Environment->SetScenarioProfile(MakeProfile());
+		Environment->SetScenarioProfile(MakeProfile(World));
 		Environment->SetAmbientTemp(AmbientC);
 		Environment->FinishSpawning(FTransform::Identity);
 		return true;
@@ -405,6 +424,22 @@ public:
 		return RenderOnly(Sensor, FrameIndex) && Read(Sensor, Out);
 	}
 
+	/** Ticks the world once, like one engine frame: pre-actor-tick delegates, components, and tickable objects. */
+	bool Tick(float DeltaSeconds)
+	{
+		if (Wrapper.TickTestWorld(DeltaSeconds))
+		{
+			return true;
+		}
+		Wrapper.ForwardErrorMessages(&Test);
+		return false;
+	}
+
+	UWorld* GetWorld() const
+	{
+		return World;
+	}
+
 private:
 	FAutomationTestBase& Test;
 	FTestWorldWrapper Wrapper;
@@ -425,9 +460,14 @@ private:
 		return FTransform(FQuat::Identity, Centre, Scale);
 	}
 
-	static UDataTable* MakeProfile()
+	/**
+	 * The test profile, owned by the scene's world under a fixed name. Recordings write the
+	 * profile's name (frames.csv, manifest), so a generated name such as DataTable_12 would
+	 * differ between otherwise identical runs.
+	 */
+	static UDataTable* MakeProfile(UWorld* Outer)
 	{
-		UDataTable* Table = NewObject<UDataTable>(GetTransientPackage());
+		UDataTable* Table = NewObject<UDataTable>(Outer, TEXT("DT_IRTestProfile"));
 		Table->RowStruct = FIRScenarioClassRow::StaticStruct();
 		for (const FClass& Class : Classes)
 		{
@@ -467,9 +507,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRFunctionalClassMappingTest, "InfraredSensor.
 
 bool FIRFunctionalClassMappingTest::RunTest(const FString& Parameters)
 {
-	// Each stencil value maps to its class's offset and ID in the signal (16-bit float), to
-	// ambient plus that offset in the radiometric output, and to the display mapping of
-	// IRMath.h in the display output.
+	// Each stencil value maps to its class's offset (as the 16-bit class lookup holds it) and
+	// ID in the signal, to ambient plus that offset in the radiometric output, and to the
+	// display mapping of IRMath.h in the display output.
 	FTestScene Scene(*this);
 	if (!Scene.Begin())
 	{
@@ -534,7 +574,8 @@ bool FIRFunctionalClassMappingTest::RunTest(const FString& Parameters)
 	CheckStencil(PanelClass, PanelClass, EIRPalette::BlackHot);
 
 	// Precision (docs/design.md section 3.1). The signal holds exactly the 16-bit float of
-	// each offset (checked above), which is within half the documented spacing of its band.
+	// each offset, as the class lookup stores it (checked above), which is within half the
+	// documented spacing of its band.
 	struct FBand
 	{
 		float DeltaT;
@@ -774,9 +815,9 @@ bool FIRFunctionalFarRangeTest::RunTest(const FString& Parameters)
 {
 	// Range at long distances (docs/design.md section 3.1: ranges up to
 	// FIRGeometry::MaxRangeMeters). The engine's depth decode reads D / (1 + 1e-8 * D), 2% short
-	// at 20 km, which IR_SceneDepthFromEngine undoes; a stage holding depth (in centimetres) at
-	// 16-bit precision would overflow beyond 655 m. A panel is moved from 50 m to 20 km in front
-	// of a sensor at zoom 10 (9 degree field of view); each distance must read as itself.
+	// at 20 km, which IR_SceneDepthFromEngine undoes; a 16-bit signal would space ranges 16 m
+	// apart at 20 to 32 km. A panel is moved from 50 m to 50 km in front of a sensor at zoom 10
+	// (9 degree field of view); each distance must read as itself within the range tolerance.
 	FTestScene Scene(*this);
 	if (!Scene.Begin())
 	{
@@ -790,7 +831,7 @@ bool FIRFunctionalFarRangeTest::RunTest(const FString& Parameters)
 	}
 	Sensor->SetZoom(10.0f);
 
-	for (const float DistanceM : { 50.0f, 600.0f, 2000.0f, 20000.0f })
+	for (const float DistanceM : { 50.0f, 600.0f, 2000.0f, 20000.0f, 30000.0f, 50000.0f })
 	{
 		FTestScene::MoveFullPanel(Panel, 100.0f * DistanceM);
 		FFrame Frame;
@@ -856,6 +897,404 @@ bool FIRFunctionalTwoSensorsTest::RunTest(const FString& Parameters)
 	{
 		ExpectUniformClass(*this, TEXT("sensor A after +10 K ambient"), AWarm, FrontClass, AmbientK + 10.0f);
 		ExpectUniformClass(*this, TEXT("sensor B after +10 K ambient"), BWarm, BackClass, AmbientK + 10.0f);
+	}
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRFunctionalDiskSinkTest, "InfraredSensor.Functional.DiskSink", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
+
+bool FIRFunctionalDiskSinkTest::RunTest(const FString& Parameters)
+{
+	// The disk sink (docs/design.md sections 6.3 and 6.4, FR-35): frames rendered with noise and
+	// edges in view are written as PNG and EXR files equal to the sensor's targets, with one
+	// frames.csv row each and a complete manifest. Two read-back slots for six frames, in
+	// fixed-step mode, so the sink also has to hold frames until a slot frees.
+	constexpr int32 FrameCount = 6;
+	FTestScene Scene(*this);
+	if (!Scene.Begin())
+	{
+		return false;
+	}
+	UStaticMeshComponent* Panel = Scene.AddQuadrantPanel(PanelClass);
+	UIRSensorComponent* Sensor = Scene.AddSensor(0.0f, Detector, 2, 0.5f, 77);
+	if (!Panel || !Sensor)
+	{
+		return false;
+	}
+
+	FIRDiskSinkOptions Options;
+	Options.Label = TEXT("DiskSinkTest");
+	Options.OutputRoot = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("IRDiskSink")));
+	Options.Mode = EIRRecordingMode::FixedStep;
+	Options.OutputRateHz = 30.0;
+	Options.FramesInFlight = 2;
+	UIRDiskSink* Sink = NewObject<UIRDiskSink>();
+	if (!TestTrue(TEXT("session begins"), Sink->Begin(Options, { Sensor })))
+	{
+		return false;
+	}
+
+	TArray<FFrame> Rendered;
+	for (int64 FrameIndex = 0; FrameIndex < FrameCount; ++FrameIndex)
+	{
+		// The sink enqueues its read-back inside RenderFrameNow; Read reads the same frame for comparison.
+		FFrame& Frame = Rendered.AddDefaulted_GetRef();
+		if (!Scene.Render(Sensor, FrameIndex, Frame))
+		{
+			Sink->End();
+			return false;
+		}
+		Sink->Tick();
+	}
+	Sink->End();
+
+	const FString Session = Sink->GetSessionFolder();
+	const FIRRecordingSummary Summary = Sink->GetSummary();
+	if (!TestEqual(TEXT("one sensor recorded"), Summary.Sensors.Num(), 1))
+	{
+		return false;
+	}
+	const FString Name = Summary.Sensors[0].Name;
+	const FString Folder = FPaths::Combine(Session, Name);
+
+	// Manifest.
+	FString ManifestText;
+	TSharedPtr<FJsonObject> Manifest;
+	if (TestTrue(TEXT("manifest.json is written and valid"), FFileHelper::LoadFileToString(ManifestText, *FPaths::Combine(Session, TEXT("manifest.json"))) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestText), Manifest) && Manifest.IsValid()))
+	{
+		TestEqual(TEXT("manifest status"), Manifest->GetStringField(TEXT("status")), FString(TEXT("complete")));
+		TestEqual(TEXT("manifest mode"), Manifest->GetStringField(TEXT("mode")), FString(TEXT("fixed-step")));
+		const TArray<TSharedPtr<FJsonValue>>& Sensors = Manifest->GetArrayField(TEXT("sensors"));
+		if (TestEqual(TEXT("manifest lists the sensor"), Sensors.Num(), 1))
+		{
+			TestEqual(TEXT("frames written"), static_cast<int32>(Sensors[0]->AsObject()->GetNumberField(TEXT("frames_written"))), FrameCount);
+			TestEqual(TEXT("frames dropped"), static_cast<int32>(Sensors[0]->AsObject()->GetNumberField(TEXT("frames_dropped"))), 0);
+		}
+	}
+
+	// frames.csv: the header and one row per frame, in order.
+	TArray<FString> Lines;
+	FFileHelper::LoadFileToStringArray(Lines, *FPaths::Combine(Folder, TEXT("frames.csv")));
+	if (TestEqual(TEXT("frames.csv has a header and one row per frame"), Lines.Num(), FrameCount + 1))
+	{
+		TestEqual(TEXT("frames.csv header"), Lines[0], FIRRecordingFormat::CsvHeader());
+		for (int32 Row = 1; Row < Lines.Num(); ++Row)
+		{
+			TArray<FString> Fields;
+			Lines[Row].ParseIntoArray(Fields, TEXT(","), false);
+			TestTrue(*FString::Printf(TEXT("row %d is frame %d with seed 77"), Row, Row - 1), Fields.Num() == 22 && Fields[0] == FString::FromInt(Row - 1) && Fields[21] == TEXT("77"));
+		}
+	}
+
+	// Images: the EXR holds the radiometric target exactly, the PNG the display value in 8 bits.
+	IImageWrapperModule& ImageWrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	for (int32 FrameIndex = 0; FrameIndex < FrameCount; ++FrameIndex)
+	{
+		const FFrame& Frame = Rendered[FrameIndex];
+		TArray64<uint8> Bytes;
+		FImage Exr;
+		const FString ExrPath = FPaths::Combine(Folder, TEXT("radiometric"), FIRRecordingFormat::FrameFileName(Name, FrameIndex, TEXT("exr")));
+		if (TestTrue(*FString::Printf(TEXT("frame %d EXR reads"), FrameIndex), FFileHelper::LoadFileToArray(Bytes, *ExrPath) && ImageWrapper.DecompressImage(Bytes.GetData(), Bytes.Num(), Exr)))
+		{
+			TestTrue(*FString::Printf(TEXT("frame %d EXR is 32-bit float at detector resolution"), FrameIndex), Exr.Format == ERawImageFormat::RGBA32F && Exr.SizeX == Frame.DetectorSize.X && Exr.SizeY == Frame.DetectorSize.Y);
+			if (Exr.Format == ERawImageFormat::RGBA32F && Exr.SizeX == Frame.DetectorSize.X && Exr.SizeY == Frame.DetectorSize.Y)
+			{
+				const TArrayView64<FLinearColor> Pixels = Exr.AsRGBA32F();
+				const auto ExrMatches = [&](int32 X, int32 Y, FString& Detail)
+				{
+					const FLinearColor& File = Pixels[static_cast<int64>(Y) * Exr.SizeX + X];
+					const FLinearColor& Target = Frame.RadiometricAt(X, Y);
+					if (File.R == Target.R && File.G == Target.G && File.B == Target.B && File.A == 1.0f)
+					{
+						return true;
+					}
+					Detail = FString::Printf(TEXT("file (%.5f, %.2f, %.3f, %.1f); target (%.5f, %.2f, %.3f)"), File.R, File.G, File.B, File.A, Target.R, Target.G, Target.B);
+					return false;
+				};
+				ExpectEvery(*this, FString::Printf(TEXT("frame %d EXR"), FrameIndex), Frame.DetectorSize, ExrMatches);
+			}
+		}
+
+		FImage Png;
+		const FString PngPath = FPaths::Combine(Folder, TEXT("display"), FIRRecordingFormat::FrameFileName(Name, FrameIndex, TEXT("png")));
+		if (TestTrue(*FString::Printf(TEXT("frame %d PNG reads"), FrameIndex), FFileHelper::LoadFileToArray(Bytes, *PngPath) && ImageWrapper.DecompressImage(Bytes.GetData(), Bytes.Num(), Png)))
+		{
+			// To 8-bit BGRA if decoded otherwise, keeping the gamma space so values are not converted.
+			Png.ChangeFormat(ERawImageFormat::BGRA8, Png.GammaSpace);
+			if (TestTrue(*FString::Printf(TEXT("frame %d PNG is at detector resolution"), FrameIndex), Png.SizeX == Frame.DetectorSize.X && Png.SizeY == Frame.DetectorSize.Y))
+			{
+				const TArrayView64<FColor> Pixels = Png.AsBGRA8();
+				const auto PngMatches = [&](int32 X, int32 Y, FString& Detail)
+				{
+					const FColor& File = Pixels[static_cast<int64>(Y) * Png.SizeX + X];
+					const uint8 Expected = FIRRecordingFormat::DisplayToByte(Frame.DisplayAt(X, Y).R);
+					if (File.R == Expected && File.G == Expected && File.B == Expected)
+					{
+						return true;
+					}
+					Detail = FString::Printf(TEXT("file %d; expected %d (display %.4f)"), File.R, Expected, Frame.DisplayAt(X, Y).R);
+					return false;
+				};
+				ExpectEvery(*this, FString::Printf(TEXT("frame %d PNG"), FrameIndex), Frame.DetectorSize, PngMatches);
+			}
+		}
+	}
+
+	IFileManager::Get().DeleteDirectory(*Session, false, true);
+	return true;
+}
+
+/** Scripted recording of the determinism test (docs/phase-5-plan.md section 2 item 3). */
+namespace Determinism
+{
+constexpr int32 Frames = 8;
+constexpr int32 WarmupFrames = 3;
+constexpr double OutputRateHz = 30.0;
+constexpr int32 FastSeed = 101;
+constexpr int32 SlowSeed = 202;
+constexpr float FastRateHz = 30.0f;
+constexpr float SlowRateHz = 15.0f;
+constexpr int32 RequestedSupersample = 2;
+
+/** Frames a sensor at RateHz writes in Frames steps at OutputRateHz: its frame index advances on ceil(Frames * RateHz / OutputRateHz) of them. */
+int32 ExpectedFrames(float RateHz)
+{
+	return FMath::CeilToInt32(Frames * RateHz / OutputRateHz - 1.0e-9);
+}
+
+FString OutputRoot()
+{
+	return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("IRDeterminism")));
+}
+
+/**
+ * Records a scripted scene through the recorder (UIRRecordingSubsystem::StartRecording) in
+ * fixed-step time, one world tick per step (the recorder counts the steps): two sensors on separate rigs
+ * (30 Hz and 15 Hz, noise on, Preview fidelity requested over k = 2) that turn with the tick
+ * count, and a quadrant panel, its edges in view, that slides away with it. Nothing in the
+ * script reads a clock, so every run sees the same scene at the same step.
+ */
+bool RecordScriptedScene(FAutomationTestBase& Test, const FString& Label, FIRRecordingSummary& OutSummary, FString& OutFolder)
+{
+	FTestScene Scene(Test);
+	if (!Scene.Begin())
+	{
+		return false;
+	}
+	UStaticMeshComponent* Panel = Scene.AddQuadrantPanel(PanelClass);
+	UIRSensorComponent* Fast = Scene.AddSensor(0.0f, Detector, RequestedSupersample, 0.5f, FastSeed);
+	UIRSensorComponent* Slow = Scene.AddSensor(0.0f, Detector, RequestedSupersample, 0.5f, SlowSeed);
+	if (!Panel || !Fast || !Slow)
+	{
+		return false;
+	}
+	Fast->SetFrameRateHz(FastRateHz);
+	Slow->SetFrameRateHz(SlowRateHz);
+	AActor* PanelActor = Panel->GetOwner();
+	const FVector PanelStart = PanelActor->GetActorLocation();
+
+	UIRRecordingSubsystem* Recording = Scene.GetWorld()->GetSubsystem<UIRRecordingSubsystem>();
+	if (!Test.TestNotNull(TEXT("the test world has a recording subsystem"), Recording))
+	{
+		return false;
+	}
+
+	FIRRecordOptions Options;
+	Options.FrameCount = Frames;
+	Options.WarmupFrames = WarmupFrames;
+	Options.Fidelity = EIRFidelity::Preview;
+	Options.bBeautyView = false; // no game view in the test world: checks the option is harmless without one
+	Options.Label = Label;
+	Options.OutputRoot = OutputRoot();
+	Options.bEncode = false; // the gate does not assume an encoder, and the test deletes the session at once
+	if (!Test.TestTrue(TEXT("recording starts"), Recording->StartRecording(Options)))
+	{
+		return false;
+	}
+	const UIRFixedStepTimeStep* TimeStep = UIRFixedStepTimeStep::GetActive();
+	Test.TestEqual(TEXT("fixed-step time runs at the fastest sensor's rate"), TimeStep ? TimeStep->GetRateHz() : 0.0, OutputRateHz);
+	Test.TestEqual(TEXT("the fidelity preset applies during the recording"), Fast->GetSupersampleFactor(), 1);
+
+	// Warm-up, the written steps, and the step on which the recording ends.
+	const int32 ExpectedTicks = WarmupFrames + Frames + 1;
+	int32 Ticks = 0;
+	while (Recording->IsRecording() && Ticks < ExpectedTicks + 4)
+	{
+		const double T = Ticks;
+		Fast->GetOwner()->SetActorRotation(FRotator(0.25 * T, 0.5 * T, 0.0));
+		Slow->GetOwner()->SetActorRotation(FRotator(-0.25 * T, 0.75 * T, 0.0));
+		PanelActor->SetActorLocation(PanelStart + FVector(20.0 * T, 0.0, 0.0));
+		if (!Scene.Tick(static_cast<float>(1.0 / OutputRateHz)))
+		{
+			break;
+		}
+		++Ticks;
+	}
+	Test.TestEqual(TEXT("the recording ends after its warm-up and frames"), Ticks, ExpectedTicks);
+	if (Recording->IsRecording())
+	{
+		Recording->StopRecording();
+	}
+	Test.TestNull(TEXT("fixed-step time is removed at the end"), UIRFixedStepTimeStep::GetActive());
+	Test.TestEqual(TEXT("the supersample factor is restored at the end"), Fast->GetSupersampleFactor(), RequestedSupersample);
+
+	OutSummary = Recording->GetLastRecordingSummary();
+	OutFolder = Recording->GetLastRecordingFolder();
+	return Test.TestFalse(TEXT("the recording wrote a session"), OutFolder.IsEmpty());
+}
+
+const FIRSensorRecordingSummary* FindBySeed(const FIRRecordingSummary& Summary, int32 Seed)
+{
+	for (const FIRSensorRecordingSummary& Sensor : Summary.Sensors)
+	{
+		if (Sensor.StartSettings.NoiseSeed == Seed)
+		{
+			return &Sensor;
+		}
+	}
+	return nullptr;
+}
+
+/** Whether two image files decode to the same pixels; for the message when their bytes differ. */
+bool SamePixels(const TArray64<uint8>& A, const TArray64<uint8>& B)
+{
+	IImageWrapperModule& ImageWrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	FImage ImageA;
+	FImage ImageB;
+	return ImageWrapper.DecompressImage(A.GetData(), A.Num(), ImageA) && ImageWrapper.DecompressImage(B.GetData(), B.Num(), ImageB) && ImageA.Format == ImageB.Format && ImageA.SizeX == ImageB.SizeX && ImageA.SizeY == ImageB.SizeY && ImageA.RawData == ImageB.RawData;
+}
+
+/** Checks one sensor of run A against the same sensor (same seed) of run B, and both against the schedule. */
+void CompareSensor(FAutomationTestBase& Test, const FString& FolderA, const FIRSensorRecordingSummary& A, const FString& FolderB, const FIRSensorRecordingSummary& B, float RateHz)
+{
+	const int32 Expected = ExpectedFrames(RateHz);
+	const FString What = FString::Printf(TEXT("%.0f Hz sensor"), RateHz);
+	Test.TestEqual(*(What + TEXT(": frames written")), static_cast<int32>(A.FramesWritten), Expected);
+	Test.TestEqual(*(What + TEXT(": frames dropped")), static_cast<int32>(A.FramesDropped), 0);
+	Test.TestEqual(*(What + TEXT(": first frame")), static_cast<int32>(A.FirstFrame), 0);
+	Test.TestEqual(*(What + TEXT(": last frame")), static_cast<int32>(A.LastFrame), Expected - 1);
+
+	// frames.csv: identical in both runs, frame n at simulation time n / rate, Preview fidelity.
+	const FString SensorA = FPaths::Combine(FolderA, A.Name);
+	const FString SensorB = FPaths::Combine(FolderB, B.Name);
+	TArray<FString> LinesA;
+	TArray<FString> LinesB;
+	FFileHelper::LoadFileToStringArray(LinesA, *FPaths::Combine(SensorA, TEXT("frames.csv")));
+	FFileHelper::LoadFileToStringArray(LinesB, *FPaths::Combine(SensorB, TEXT("frames.csv")));
+	Test.TestEqual(*(What + TEXT(": frames.csv has a header and one row per frame")), LinesA.Num(), Expected + 1);
+	Test.TestEqual(*(What + TEXT(": frames.csv has as many rows in both runs")), LinesB.Num(), LinesA.Num());
+	TArray<FString> Columns;
+	FIRRecordingFormat::CsvHeader().ParseIntoArray(Columns, TEXT(","), false);
+	for (int32 Row = 0; Row < FMath::Min(LinesA.Num(), LinesB.Num()); ++Row)
+	{
+		if (LinesA[Row].Equals(LinesB[Row], ESearchCase::CaseSensitive))
+		{
+			continue;
+		}
+		// Name the first differing column, so a mismatch explains itself.
+		TArray<FString> FieldsA;
+		TArray<FString> FieldsB;
+		LinesA[Row].ParseIntoArray(FieldsA, TEXT(","), false);
+		LinesB[Row].ParseIntoArray(FieldsB, TEXT(","), false);
+		int32 Column = 0;
+		while (Column < FieldsA.Num() && Column < FieldsB.Num() && FieldsA[Column].Equals(FieldsB[Column], ESearchCase::CaseSensitive))
+		{
+			++Column;
+		}
+		Test.AddError(FString::Printf(TEXT("%s: frames.csv row %d differs between runs in %s: '%s' and '%s'"), *What, Row,
+			Columns.IsValidIndex(Column) ? *Columns[Column] : TEXT("the field count"),
+			FieldsA.IsValidIndex(Column) ? *FieldsA[Column] : TEXT(""), FieldsB.IsValidIndex(Column) ? *FieldsB[Column] : TEXT("")));
+		break;
+	}
+	for (int32 Row = 1; Row < LinesA.Num(); ++Row)
+	{
+		TArray<FString> Fields;
+		LinesA[Row].ParseIntoArray(Fields, TEXT(","), false);
+		const int32 Frame = Row - 1;
+		const bool bScheduled = Fields.Num() == 22 && Fields[0] == FString::FromInt(Frame) && FMath::Abs(FCString::Atod(*Fields[1]) - Frame / static_cast<double>(RateHz)) < 1.0e-9 && Fields[11] == TEXT("1");
+		Test.TestTrue(*FString::Printf(TEXT("%s: row %d is frame %d at %d / %.0f s, k = 1"), *What, Row, Frame, Frame, RateHz), bScheduled);
+	}
+
+	// Images: byte-identical in both runs; consecutive frames differ (noise and motion).
+	struct FKind
+	{
+		const TCHAR* Folder;
+		const TCHAR* Extension;
+	};
+	const FKind Kinds[] = { { TEXT("radiometric"), TEXT("exr") }, { TEXT("display"), TEXT("png") } };
+	TArray64<uint8> PreviousExr;
+	for (int32 Frame = 0; Frame < Expected; ++Frame)
+	{
+		for (const FKind& Kind : Kinds)
+		{
+			const TCHAR* Extension = Kind.Extension;
+			TArray64<uint8> BytesA;
+			TArray64<uint8> BytesB;
+			const bool bRead = FFileHelper::LoadFileToArray(BytesA, *FPaths::Combine(SensorA, Kind.Folder, FIRRecordingFormat::FrameFileName(A.Name, Frame, Extension))) && FFileHelper::LoadFileToArray(BytesB, *FPaths::Combine(SensorB, Kind.Folder, FIRRecordingFormat::FrameFileName(B.Name, Frame, Extension)));
+			if (!Test.TestTrue(*FString::Printf(TEXT("%s: frame %d %s reads in both runs"), *What, Frame, Extension), bRead))
+			{
+				continue;
+			}
+			if (BytesA != BytesB)
+			{
+				Test.AddError(FString::Printf(TEXT("%s: frame %d %s differs between runs (%lld and %lld bytes; decoded pixels %s)"), *What, Frame, Extension, BytesA.Num(), BytesB.Num(), SamePixels(BytesA, BytesB) ? TEXT("equal, so only the file layout differs") : TEXT("differ")));
+			}
+			if (&Kind == &Kinds[0])
+			{
+				if (Frame > 0)
+				{
+					Test.TestTrue(*FString::Printf(TEXT("%s: EXR frames %d and %d differ"), *What, Frame - 1, Frame), BytesA != PreviousExr);
+				}
+				PreviousExr = MoveTemp(BytesA);
+			}
+		}
+	}
+}
+} // namespace Determinism
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRFunctionalDeterminismTest, "InfraredSensor.Functional.Determinism", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
+
+bool FIRFunctionalDeterminismTest::RunTest(const FString& Parameters)
+{
+	// NFR-7 on one machine (docs/design.md section 5.3): the same scripted scene recorded twice
+	// through the recorder, each run in a new world, gives byte-identical PNG and EXR files and
+	// identical frames.csv rows. Wall-clock fields (manifest times and throughput) are not
+	// compared. Also checks the schedule: one frame per step at the output rate, a slower sensor
+	// holding frames, frame indices from 0 after the warm-up.
+	FIRRecordingSummary SummaryA;
+	FIRRecordingSummary SummaryB;
+	FString FolderA;
+	FString FolderB;
+	const bool bRecorded = Determinism::RecordScriptedScene(*this, TEXT("DeterminismA"), SummaryA, FolderA) && Determinism::RecordScriptedScene(*this, TEXT("DeterminismB"), SummaryB, FolderB);
+	if (bRecorded)
+	{
+		TestEqual(TEXT("manifest status"), SummaryA.Status, FString(TEXT("complete")));
+		TestEqual(TEXT("manifest mode"), SummaryA.Mode, FString(TEXT("fixed-step")));
+		TestEqual(TEXT("manifest output rate"), SummaryA.OutputRateHz, Determinism::OutputRateHz);
+		TestTrue(TEXT("the session folder is named after the label"), FPaths::GetCleanFilename(FolderA).EndsWith(TEXT("_DeterminismA")));
+
+		struct FSensorCase
+		{
+			int32 Seed;
+			float RateHz;
+		};
+		const FSensorCase Cases[] = { { Determinism::FastSeed, Determinism::FastRateHz }, { Determinism::SlowSeed, Determinism::SlowRateHz } };
+		for (const FSensorCase& Case : Cases)
+		{
+			const FIRSensorRecordingSummary* A = Determinism::FindBySeed(SummaryA, Case.Seed);
+			const FIRSensorRecordingSummary* B = Determinism::FindBySeed(SummaryB, Case.Seed);
+			if (TestTrue(*FString::Printf(TEXT("both runs recorded the sensor with seed %d"), Case.Seed), A && B))
+			{
+				Determinism::CompareSensor(*this, FolderA, *A, FolderB, *B, Case.RateHz);
+			}
+		}
+	}
+
+	for (const FString& Folder : { FolderA, FolderB })
+	{
+		if (!Folder.IsEmpty())
+		{
+			IFileManager::Get().DeleteDirectory(*Folder, false, true);
+		}
 	}
 	return true;
 }

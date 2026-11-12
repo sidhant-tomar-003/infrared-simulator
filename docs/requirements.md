@@ -228,7 +228,9 @@ Downstream stages do not depend on which provider produced the value.
   separate; noise and other per-detector effects are computed on the detector grid. No
   pixel count appears as a constant.
 - **NFR-2 (range-agnostic).** All distance math is expressed relative to sensor range
-  parameters. No absolute distance is built in.
+  parameters. No absolute distance is built in. Recorded range has an error of at most 1e-5
+  of the range, or 2 mm where that is larger, at every distance up to the maximum range
+  (60 km): its precision is relative, not a fixed step that grows with distance.
 - **NFR-3 (performance).** On the reference hardware, with all implemented features
   active, in the committed benchmark map:
   - live: the Boson+ 640 sensor preset at Preview fidelity, with a 1080p beauty view,
@@ -252,7 +254,8 @@ Downstream stages do not depend on which provider produced the value.
   use time-step-aware formulas.
 - **NFR-7 (determinism).** A fixed-step render of the same sequence with the same presets
   and seed produces identical radiometric output on the same machine and build, and
-  output within a documented tolerance across GPUs and drivers.
+  output within a documented tolerance across GPUs and drivers. (The cross-GPU tolerance
+  is unmeasured until a second GPU is available; `backlog.md`.)
 - **NFR-8 (text-first data and configuration).** The source of truth is C++ defaults and
   committed text (CSV, ini). Binary assets are kept thin and validated by load-and-assert
   tests. Machine-specific values are never committed.
@@ -312,7 +315,8 @@ Downstream stages do not depend on which provider produced the value.
 
 - A Take Recorder take of a live flight replays in render mode and produces a 30 Hz PNG,
   EXR, and CSV sequence plus a session manifest.
-- Rendering the same take twice produces identical radiometric frames.
+- Rendering the same take twice produces identical radiometric frames; the gate's
+  determinism test passes.
 - The display sequence encodes to MP4 through the configured encoder.
 - Render throughput for the H30T sensor preset at Standard fidelity is measured and meets
   NFR-3.
@@ -363,10 +367,18 @@ engine-relevant files. Engine discovery from the project's engine association. P
   uniform surface under `k`; noise determinism and CPU and GPU noise parity; slant range;
   two sensors at once.
 
-### Phase 5: Recording and replay
+### Phase 5: Recording and replay (complete)
 
 Fixed-step clock, render mode, disk sink (PNG, EXR, CSV, manifest), encoding through the
-configured encoder, plugin settings, Take Recorder workflow, and determinism tests.
+configured encoder, plugin settings, Take Recorder workflow, and determinism tests. Plan:
+`phase-5-plan.md`.
+
+- Recording starts from a console command (`IR.Record`) or Blueprint, in Play-in-Editor or
+  `-game`, in editor builds.
+- The determinism test runs in the engine-backed gate: a scripted scene recorded twice in
+  fixed-step time gives byte-identical radiometric files and identical metadata rows.
+- Each manifest records the recording's wall-clock duration and throughput, from which
+  NFR-3's recording figure is read.
 
 ### Phase 6: Material-authored and zero-touch providers
 

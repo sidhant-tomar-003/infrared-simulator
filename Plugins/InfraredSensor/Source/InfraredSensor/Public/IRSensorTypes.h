@@ -1,7 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Engine/DataTable.h" // FTableRowBase
+#include "Engine/DataTable.h"      // FTableRowBase
+#include "InfraredScenarioTypes.h" // EIRProviderMode
 #include "IRSensorTypes.generated.h"
 
 class UIRSensorComponent;
@@ -114,10 +115,71 @@ struct INFRAREDSENSOR_API FIRSensorPresetRow : public FTableRowBase
 };
 
 /**
+ * The parameters a sensor frame was rendered with (docs/design.md section 6.4, FR-35): the
+ * values written to each row of a recording's frames.csv and to its manifest.
+ */
+USTRUCT(BlueprintType)
+struct INFRAREDSENSOR_API FIRSensorSnapshot
+{
+	GENERATED_BODY()
+
+	/** Sensor preset last applied (a row of the preset table). */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	FName SensorPreset;
+
+	/** Detector resolution. */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	FIntPoint Detector = FIntPoint(640, 512);
+
+	/** Supersample factor actually rendered (after the render-pixel cap). */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	int32 SupersampleFactor = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float FrameRateHz = 30.0f;
+
+	/** Effective horizontal field of view in degrees (BaseFOV / Zoom). */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float HorizontalFovDeg = 50.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	EIRProviderMode Provider = EIRProviderMode::Stencil;
+
+	/** Name of the environment's scenario profile; empty when there is no environment or profile. */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	FString Profile;
+
+	/** Ambient temperature in degrees Celsius; NaN when the world has no environment. */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float AmbientC = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float NETD = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float Gain = 1.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float Level = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	float ThermalSpan = 60.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	EIRPalette Palette = EIRPalette::WhiteHot;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	int32 NoiseSeed = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	bool bTrimCapture = true;
+};
+
+/**
  * One rendered sensor frame, passed to every frame sink (docs/design.md section 6.3). The
  * targets are the sensor's own and are overwritten by the next frame, so a sink that keeps
- * data must copy or read it back before then. The parameter snapshot arrives with the disk
- * sink (Phase 5).
+ * data must copy or read it back before then (the disk sink enqueues its read-back right
+ * after the frame's draws).
  */
 USTRUCT(BlueprintType)
 struct INFRAREDSENSOR_API FIRSensorFrame
@@ -151,4 +213,8 @@ struct INFRAREDSENSOR_API FIRSensorFrame
 	/** Radiometric output: R apparent temperature (K), G class ID, B range (m), detector resolution. */
 	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
 	TObjectPtr<UTextureRenderTarget2D> RadiometricTarget;
+
+	/** Parameters the frame was rendered with. */
+	UPROPERTY(BlueprintReadOnly, Category = "IR Sensor|Frame")
+	FIRSensorSnapshot Settings;
 };

@@ -71,6 +71,23 @@ sensor does not use. Phase 4 turned anti-aliasing off in the capture (`design.md
 2.2); the Phase 3 figures include its cost, which for FXAA at these sizes is expected to be
 small, and a re-run of both sweeps would show it.
 
+## Noise-free temperature channel
+
+Write the apparent temperature without noise into the radiometric EXR's reserved A channel
+(`design.md` section 6.4), as ground truth for detection and evaluation work. Stage 2
+draws into its targets with alpha left at 0, so this needs a third draw per frame with a
+noise-free output mode, or a stage 2 material writing several targets. Until then the
+noise-free value is recoverable from the recorded frame index and seed (`FIRNoise`), or by
+rendering the same take with NETD 0. Phase 8's detector effects (fixed-pattern noise,
+detector response) need to settle first what "noise-free" includes.
+
+## Cross-GPU determinism tolerance
+
+NFR-7 asks for output within a documented tolerance across GPUs and drivers. Only the
+reference GPU is available, so the tolerance is unmeasured. Measuring it takes the same
+recording rendered on a second GPU (or driver version) and a per-channel comparison of the
+radiometric frames.
+
 ## Gate start-up time
 
 A warm gate run takes about a minute (`phase-4-plan.md` section 7), of which about 30 s
@@ -84,3 +101,12 @@ The benchmark's `texture_mb` comes from the RHI texture statistics, which leave 
 transient scene textures the renderer allocates per frame, so it measures only the sensor's
 own targets. A complete figure for NFR-3 needs a measurement that includes them, for example
 the RHI memory dump commands or the GPU vendor's tools, at the largest preset combination.
+
+## Short-range depth offset
+
+With the 32-bit signal target (Phase 5 checkpoint 4), a panel 10 to 600 m from the sensor
+reads about 0.8 mm short of its nominal depth, whatever the distance (the functional tests
+`SlantRange` and `FarRange`, which allow 2 mm). The test geometry places the face exactly in
+32-bit arithmetic, so the offset comes from the mesh, the camera placement, or the depth
+path. Candidates to separate: the engine cube's vertex positions, a different mesh (a plane)
+at the same distance, and a sensor away from the world origin.

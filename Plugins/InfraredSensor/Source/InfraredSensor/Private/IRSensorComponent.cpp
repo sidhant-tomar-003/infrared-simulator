@@ -19,6 +19,8 @@
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
 
+#include <limits>
+
 namespace
 {
 /**
@@ -491,10 +493,12 @@ void UIRSensorComponent::EnsureTargets()
 		LoggedCappedFactor = 0;
 	}
 
-	// Stage 1 carries offsets in 16-bit float (docs/design.md section 3.1); the radiometric
-	// output holds absolute kelvin and needs 32-bit float. Stage 2 reads the signal with exact
-	// texel loads, so only the display target is filtered (bilinear, for the display widget).
-	SignalTarget = EnsureTarget(this, SignalTarget, Render, RTF_RGBA16f, TF_Nearest);
+	// Stage 1 is 32-bit float so range keeps a relative precision at every distance (16-bit
+	// float spaces values 16 m apart at 20 km; docs/design.md section 3.1); the radiometric
+	// output holds absolute kelvin and needs 32-bit float too. Stage 2 reads the signal with
+	// exact texel loads, so only the display target is filtered (bilinear, for the display
+	// widget).
+	SignalTarget = EnsureTarget(this, SignalTarget, Render, RTF_RGBA32f, TF_Nearest);
 	RadiometricTarget = EnsureTarget(this, RadiometricTarget, Detector, RTF_RGBA32f, TF_Nearest);
 	DisplayTarget = EnsureTarget(this, DisplayTarget, Detector, RTF_RGBA16f, TF_Bilinear);
 
@@ -666,6 +670,7 @@ void UIRSensorComponent::RenderSensorFrame(int64 FrameIndex)
 	}
 
 	UpdateMaterialInstances(FrameIndex);
+	UE_LOG(LogInfraredSensor, Verbose, TEXT("%s: frame %lld"), *GetReadableName(), FrameIndex);
 
 	// Stage 1, then stage 2. Both are queued to the render thread in this order, so the draws
 	// read this frame's capture.
@@ -680,6 +685,29 @@ void UIRSensorComponent::RenderSensorFrame(int64 FrameIndex)
 	}
 
 	NotifyFrameSinks(FrameIndex);
+}
+
+FIRSensorSnapshot UIRSensorComponent::MakeSnapshot() const
+{
+	FIRSensorSnapshot Snapshot;
+	Snapshot.SensorPreset = SensorPreset;
+	Snapshot.Detector = GetClampedDetector();
+	Snapshot.SupersampleFactor = GetEffectiveSupersampleFactor();
+	Snapshot.FrameRateHz = GetClampedFrameRateHz();
+	Snapshot.HorizontalFovDeg = GetEffectiveFOV();
+	Snapshot.Provider = ProviderMode;
+	Snapshot.NETD = FMath::Clamp(NETD, 0.0f, MaxNETD);
+	Snapshot.Gain = FMath::Clamp(Gain, 0.0f, MaxGain);
+	Snapshot.Level = FMath::Clamp(Level, MinLevel, MaxLevel);
+	Snapshot.ThermalSpan = FMath::Clamp(ThermalSpan, MinThermalSpan, MaxThermalSpan);
+	Snapshot.Palette = Palette;
+	Snapshot.NoiseSeed = FMath::Clamp(NoiseSeed, 0, MaxNoiseSeed);
+	Snapshot.bTrimCapture = bTrimCapture;
+
+	const AIRThermalEnvironment* Env = Environment.IsValid() ? Environment.Get() : AIRThermalEnvironment::FindForWorld(GetWorld());
+	Snapshot.AmbientC = Env ? Env->GetAmbientTemp() : std::numeric_limits<float>::quiet_NaN();
+	Snapshot.Profile = (Env && Env->GetScenarioProfile()) ? Env->GetScenarioProfile()->GetName() : FString();
+	return Snapshot;
 }
 
 void UIRSensorComponent::NotifyFrameSinks(int64 FrameIndex)
@@ -699,6 +727,7 @@ void UIRSensorComponent::NotifyFrameSinks(int64 FrameIndex)
 	Frame.HorizontalFovDeg = Capture->FOVAngle;
 	Frame.DisplayTarget = DisplayTarget;
 	Frame.RadiometricTarget = RadiometricTarget;
+	Frame.Settings = MakeSnapshot();
 
 	// Copy first: a sink may add or remove sinks while it runs.
 	const TArray<TWeakObjectPtr<UObject>> Sinks = FrameSinks;
