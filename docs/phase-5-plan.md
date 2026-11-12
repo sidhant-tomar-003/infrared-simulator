@@ -149,8 +149,38 @@ time; `IR.Benchmark` now refuses to start while fixed-step time is installed.
   frames from the test world and compares the EXR's pixels with the radiometric read-back
   and the PNG's with the display read-back.
 
+- As built: `FIRSensorSnapshot` on `FIRSensorFrame` (`UIRSensorComponent::MakeSnapshot`);
+  `FIRRecordingFormat` (names, CSV, 8-bit display value, manifest); `UIRDiskSink`;
+  `UIRRecordingSubsystem` with `IR.Capture Start [Label] | Stop`; settings `OutputRoot`,
+  `WarmupFrames`, `bWriteRadiometric`, `FramesInFlight`. `frames.csv` gains `thermal_span_k`
+  (the display mapping depends on it). Tests: `InfraredSensor.Recording.Names`, `.Csv`,
+  `.DisplayByte`, `.Manifest`, and `InfraredSensor.Functional.DiskSink`.
+
 Verify: a live capture in Play-in-Editor writes the layout of section 6.4; the EXR opens
 in an image tool with kelvin values; the CSV and manifest hold the documented fields.
+
+Verified 2026-11-12 (45 tests passed; sessions `20261112-115435_LiveTest` and
+`20261112-115519_FixedTest`, two sensors: Boson+ 640×512 `k = 1` white-hot at 30 Hz, Lepton
+160×120 `k = 4` black-hot at 8.7 Hz):
+
+- Both manifests complete, 0 frames dropped; PNG, EXR, and CSV counts equal per sensor.
+- Fixed-step: 994 frames in 14.1 s (70.6 frames per second over both sensors); frame indices
+  contiguous; simulation time an exact multiple of 1/30 s (to the nine written decimals).
+- Live: 976 frames in 27.3 s; the frame indices skip where the editor hitched (12 frames of
+  the 30 Hz sensor and 2 of the 8.7 Hz sensor around 71.2 s of simulation time), which the
+  realtime clock allows (`design.md` section 5.1); the sink dropped none. A zoom during the
+  capture shows as nine field-of-view values in the CSV.
+- EXR (decoded independently with OpenEXR 3.5): `FLOAT` RGBA, ZIP compression, A = 1, class
+  IDs integral. At `k = 1` each class's mean temperature is ambient plus its profile offset
+  to 0.001 K and its standard deviation 0.030 K (NETD 0.03 K); the water class reads −3 K,
+  confirming the negative-emissive fix in recorded output. At `k = 4` class means move
+  towards their neighbours because 160×120 detectors average many edge blocks, as
+  integration should.
+- PNG: grey, opaque, and within one level of the display value recomputed from the EXR
+  (`0.5 + (T − ambient) / span`, inverted for black-hot) for every pixel; matches the widget
+  by eye.
+- Size: about 1.2 MB per 640×512 frame (EXR) plus 40 kB (PNG); a 60 s, 30 Hz H30T clip
+  (1280×1024) will be about 8.5 GB, to keep in mind for the checkpoint 5 measurement.
 
 ### Checkpoint 3: Recorder (render mode)
 
@@ -199,8 +229,8 @@ cross-GPU tolerance (section 2 item 5); image baselines across commits (`backlog
 
 | Checkpoint | Status |
 | --- | --- |
-| 1. Fixed-step clock and spikes | Verified; benchmark guard added, awaiting build |
-| 2. Disk sink and outputs | Planned |
+| 1. Fixed-step clock and spikes | Done |
+| 2. Disk sink and outputs | Done |
 | 3. Recorder (render mode) | Planned |
 | 4. Encoding | Planned |
 | 5. Acceptance and sign-off | Planned |

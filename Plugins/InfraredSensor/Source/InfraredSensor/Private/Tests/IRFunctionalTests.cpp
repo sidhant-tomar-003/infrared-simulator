@@ -8,7 +8,9 @@
 
 #include "InfraredScenarioTypes.h"
 #include "InfraredSensorActor.h"
+#include "IRDiskSink.h"
 #include "IRMath.h"
+#include "IRRecordingFormat.h"
 #include "IRSensorComponent.h"
 #include "IRThermalEnvironment.h"
 #include "Misc/AutomationTest.h"
@@ -20,8 +22,17 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "Dom/JsonObject.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "IImageWrapperModule.h"
+#include "ImageCore.h"
 #include "Math/Float16.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "RenderingThread.h"
 #include "Tests/AutomationCommon.h"
 #include "TextureResource.h"
@@ -857,6 +868,148 @@ bool FIRFunctionalTwoSensorsTest::RunTest(const FString& Parameters)
 		ExpectUniformClass(*this, TEXT("sensor A after +10 K ambient"), AWarm, FrontClass, AmbientK + 10.0f);
 		ExpectUniformClass(*this, TEXT("sensor B after +10 K ambient"), BWarm, BackClass, AmbientK + 10.0f);
 	}
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIRFunctionalDiskSinkTest, "InfraredSensor.Functional.DiskSink", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
+
+bool FIRFunctionalDiskSinkTest::RunTest(const FString& Parameters)
+{
+	// The disk sink (docs/design.md sections 6.3 and 6.4, FR-35): frames rendered with noise and
+	// edges in view are written as PNG and EXR files equal to the sensor's targets, with one
+	// frames.csv row each and a complete manifest. Two read-back slots for six frames, in
+	// fixed-step mode, so the sink also has to hold frames until a slot frees.
+	constexpr int32 FrameCount = 6;
+	FTestScene Scene(*this);
+	if (!Scene.Begin())
+	{
+		return false;
+	}
+	UStaticMeshComponent* Panel = Scene.AddQuadrantPanel(PanelClass);
+	UIRSensorComponent* Sensor = Scene.AddSensor(0.0f, Detector, 2, 0.5f, 77);
+	if (!Panel || !Sensor)
+	{
+		return false;
+	}
+
+	FIRDiskSinkOptions Options;
+	Options.Label = TEXT("DiskSinkTest");
+	Options.OutputRoot = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), TEXT("IRDiskSink")));
+	Options.Mode = EIRRecordingMode::FixedStep;
+	Options.OutputRateHz = 30.0;
+	Options.FramesInFlight = 2;
+	UIRDiskSink* Sink = NewObject<UIRDiskSink>();
+	if (!TestTrue(TEXT("session begins"), Sink->Begin(Options, { Sensor })))
+	{
+		return false;
+	}
+
+	TArray<FFrame> Rendered;
+	for (int64 FrameIndex = 0; FrameIndex < FrameCount; ++FrameIndex)
+	{
+		// The sink enqueues its read-back inside RenderFrameNow; Read reads the same frame for comparison.
+		FFrame& Frame = Rendered.AddDefaulted_GetRef();
+		if (!Scene.Render(Sensor, FrameIndex, Frame))
+		{
+			Sink->End();
+			return false;
+		}
+		Sink->Tick();
+	}
+	Sink->End();
+
+	const FString Session = Sink->GetSessionFolder();
+	const FIRRecordingSummary Summary = Sink->GetSummary();
+	if (!TestEqual(TEXT("one sensor recorded"), Summary.Sensors.Num(), 1))
+	{
+		return false;
+	}
+	const FString Name = Summary.Sensors[0].Name;
+	const FString Folder = FPaths::Combine(Session, Name);
+
+	// Manifest.
+	FString ManifestText;
+	TSharedPtr<FJsonObject> Manifest;
+	if (TestTrue(TEXT("manifest.json is written and valid"), FFileHelper::LoadFileToString(ManifestText, *FPaths::Combine(Session, TEXT("manifest.json"))) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestText), Manifest) && Manifest.IsValid()))
+	{
+		TestEqual(TEXT("manifest status"), Manifest->GetStringField(TEXT("status")), FString(TEXT("complete")));
+		TestEqual(TEXT("manifest mode"), Manifest->GetStringField(TEXT("mode")), FString(TEXT("fixed-step")));
+		const TArray<TSharedPtr<FJsonValue>>& Sensors = Manifest->GetArrayField(TEXT("sensors"));
+		if (TestEqual(TEXT("manifest lists the sensor"), Sensors.Num(), 1))
+		{
+			TestEqual(TEXT("frames written"), static_cast<int32>(Sensors[0]->AsObject()->GetNumberField(TEXT("frames_written"))), FrameCount);
+			TestEqual(TEXT("frames dropped"), static_cast<int32>(Sensors[0]->AsObject()->GetNumberField(TEXT("frames_dropped"))), 0);
+		}
+	}
+
+	// frames.csv: the header and one row per frame, in order.
+	TArray<FString> Lines;
+	FFileHelper::LoadFileToStringArray(Lines, *FPaths::Combine(Folder, TEXT("frames.csv")));
+	if (TestEqual(TEXT("frames.csv has a header and one row per frame"), Lines.Num(), FrameCount + 1))
+	{
+		TestEqual(TEXT("frames.csv header"), Lines[0], FIRRecordingFormat::CsvHeader());
+		for (int32 Row = 1; Row < Lines.Num(); ++Row)
+		{
+			TArray<FString> Fields;
+			Lines[Row].ParseIntoArray(Fields, TEXT(","), false);
+			TestTrue(*FString::Printf(TEXT("row %d is frame %d with seed 77"), Row, Row - 1), Fields.Num() == 22 && Fields[0] == FString::FromInt(Row - 1) && Fields[21] == TEXT("77"));
+		}
+	}
+
+	// Images: the EXR holds the radiometric target exactly, the PNG the display value in 8 bits.
+	IImageWrapperModule& ImageWrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	for (int32 FrameIndex = 0; FrameIndex < FrameCount; ++FrameIndex)
+	{
+		const FFrame& Frame = Rendered[FrameIndex];
+		TArray64<uint8> Bytes;
+		FImage Exr;
+		const FString ExrPath = FPaths::Combine(Folder, TEXT("radiometric"), FIRRecordingFormat::FrameFileName(Name, FrameIndex, TEXT("exr")));
+		if (TestTrue(*FString::Printf(TEXT("frame %d EXR reads"), FrameIndex), FFileHelper::LoadFileToArray(Bytes, *ExrPath) && ImageWrapper.DecompressImage(Bytes.GetData(), Bytes.Num(), Exr)))
+		{
+			TestTrue(*FString::Printf(TEXT("frame %d EXR is 32-bit float at detector resolution"), FrameIndex), Exr.Format == ERawImageFormat::RGBA32F && Exr.SizeX == Frame.DetectorSize.X && Exr.SizeY == Frame.DetectorSize.Y);
+			if (Exr.Format == ERawImageFormat::RGBA32F && Exr.SizeX == Frame.DetectorSize.X && Exr.SizeY == Frame.DetectorSize.Y)
+			{
+				const TArrayView64<FLinearColor> Pixels = Exr.AsRGBA32F();
+				const auto ExrMatches = [&](int32 X, int32 Y, FString& Detail)
+				{
+					const FLinearColor& File = Pixels[static_cast<int64>(Y) * Exr.SizeX + X];
+					const FLinearColor& Target = Frame.RadiometricAt(X, Y);
+					if (File.R == Target.R && File.G == Target.G && File.B == Target.B && File.A == 1.0f)
+					{
+						return true;
+					}
+					Detail = FString::Printf(TEXT("file (%.5f, %.2f, %.3f, %.1f); target (%.5f, %.2f, %.3f)"), File.R, File.G, File.B, File.A, Target.R, Target.G, Target.B);
+					return false;
+				};
+				ExpectEvery(*this, FString::Printf(TEXT("frame %d EXR"), FrameIndex), Frame.DetectorSize, ExrMatches);
+			}
+		}
+
+		FImage Png;
+		const FString PngPath = FPaths::Combine(Folder, TEXT("display"), FIRRecordingFormat::FrameFileName(Name, FrameIndex, TEXT("png")));
+		if (TestTrue(*FString::Printf(TEXT("frame %d PNG reads"), FrameIndex), FFileHelper::LoadFileToArray(Bytes, *PngPath) && ImageWrapper.DecompressImage(Bytes.GetData(), Bytes.Num(), Png)))
+		{
+			// To 8-bit BGRA if decoded otherwise, keeping the gamma space so values are not converted.
+			Png.ChangeFormat(ERawImageFormat::BGRA8, Png.GammaSpace);
+			if (TestTrue(*FString::Printf(TEXT("frame %d PNG is at detector resolution"), FrameIndex), Png.SizeX == Frame.DetectorSize.X && Png.SizeY == Frame.DetectorSize.Y))
+			{
+				const TArrayView64<FColor> Pixels = Png.AsBGRA8();
+				const auto PngMatches = [&](int32 X, int32 Y, FString& Detail)
+				{
+					const FColor& File = Pixels[static_cast<int64>(Y) * Png.SizeX + X];
+					const uint8 Expected = FIRRecordingFormat::DisplayToByte(Frame.DisplayAt(X, Y).R);
+					if (File.R == Expected && File.G == Expected && File.B == Expected)
+					{
+						return true;
+					}
+					Detail = FString::Printf(TEXT("file %d; expected %d (display %.4f)"), File.R, Expected, Frame.DisplayAt(X, Y).R);
+					return false;
+				};
+				ExpectEvery(*this, FString::Printf(TEXT("frame %d PNG"), FrameIndex), Frame.DetectorSize, PngMatches);
+			}
+		}
+	}
+
+	IFileManager::Get().DeleteDirectory(*Session, false, true);
 	return true;
 }
 } // namespace IRFunctionalTest

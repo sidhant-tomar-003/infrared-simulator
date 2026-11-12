@@ -84,3 +84,8 @@ local*
 
 # Claude local settings (machine-specific, not shared)
 CLAUDE.local.md
+
+# Sensor recordings (Phase 5 disk sink). The default output root, Saved/IRRecordings, is
+# already covered by Saved/* above; this also covers a folder of that name anywhere else in
+# the tree, for an OutputRoot setting inside the repository (docs/design.md section 8.1).
+IRRecordings/

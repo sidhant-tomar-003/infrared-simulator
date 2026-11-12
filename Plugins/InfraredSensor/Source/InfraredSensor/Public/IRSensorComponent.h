@@ -279,6 +279,9 @@ public:
 		return SignalTarget;
 	}
 
+	/** The sensor's current parameters, as a frame rendered now would record them (FR-35). */
+	FIRSensorSnapshot MakeSnapshot() const;
+
 	/** Registers a frame sink; it is called after every sensor frame until removed or destroyed. */
 	void AddFrameSink(TScriptInterface<IIRFrameSink> Sink);
 	void RemoveFrameSink(TScriptInterface<IIRFrameSink> Sink);

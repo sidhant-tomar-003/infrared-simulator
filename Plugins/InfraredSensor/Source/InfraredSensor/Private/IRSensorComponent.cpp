@@ -19,6 +19,8 @@
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
 
+#include <limits>
+
 namespace
 {
 /**
@@ -683,6 +685,29 @@ void UIRSensorComponent::RenderSensorFrame(int64 FrameIndex)
 	NotifyFrameSinks(FrameIndex);
 }
 
+FIRSensorSnapshot UIRSensorComponent::MakeSnapshot() const
+{
+	FIRSensorSnapshot Snapshot;
+	Snapshot.SensorPreset = SensorPreset;
+	Snapshot.Detector = GetClampedDetector();
+	Snapshot.SupersampleFactor = GetEffectiveSupersampleFactor();
+	Snapshot.FrameRateHz = GetClampedFrameRateHz();
+	Snapshot.HorizontalFovDeg = GetEffectiveFOV();
+	Snapshot.Provider = ProviderMode;
+	Snapshot.NETD = FMath::Clamp(NETD, 0.0f, MaxNETD);
+	Snapshot.Gain = FMath::Clamp(Gain, 0.0f, MaxGain);
+	Snapshot.Level = FMath::Clamp(Level, MinLevel, MaxLevel);
+	Snapshot.ThermalSpan = FMath::Clamp(ThermalSpan, MinThermalSpan, MaxThermalSpan);
+	Snapshot.Palette = Palette;
+	Snapshot.NoiseSeed = FMath::Clamp(NoiseSeed, 0, MaxNoiseSeed);
+	Snapshot.bTrimCapture = bTrimCapture;
+
+	const AIRThermalEnvironment* Env = Environment.IsValid() ? Environment.Get() : AIRThermalEnvironment::FindForWorld(GetWorld());
+	Snapshot.AmbientC = Env ? Env->GetAmbientTemp() : std::numeric_limits<float>::quiet_NaN();
+	Snapshot.Profile = (Env && Env->GetScenarioProfile()) ? Env->GetScenarioProfile()->GetName() : FString();
+	return Snapshot;
+}
+
 void UIRSensorComponent::NotifyFrameSinks(int64 FrameIndex)
 {
 	if (FrameSinks.Num() == 0)
@@ -700,6 +725,7 @@ void UIRSensorComponent::NotifyFrameSinks(int64 FrameIndex)
 	Frame.HorizontalFovDeg = Capture->FOVAngle;
 	Frame.DisplayTarget = DisplayTarget;
 	Frame.RadiometricTarget = RadiometricTarget;
+	Frame.Settings = MakeSnapshot();
 
 	// Copy first: a sink may add or remove sinks while it runs.
 	const TArray<TWeakObjectPtr<UObject>> Sinks = FrameSinks;

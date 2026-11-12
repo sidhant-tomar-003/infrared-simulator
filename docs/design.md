@@ -62,10 +62,12 @@ palette applied. The two-stage split removes these limits.
 | `UIRFixedStepTimeStep` | Engine custom time step | Fixed-step time for render mode. | Built (Phase 5, checkpoint 1) |
 | `UIRRecorder` | Object | Render-mode orchestration: sequence, warm-up, sinks, encoding. | Planned (Phase 5) |
 | `UIRBenchmarkSubsystem` | World subsystem | Benchmark sweep and timing CSVs (`IR.Benchmark`). | Built (Phase 3, checkpoint 2) |
-| `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4); disk sink Phase 5 |
+| `IIRFrameSink`, `UIRDisplayWidget`, `UIRDiskSink` | Interface and implementations | Consume sensor frames (`FIRSensorFrame`, `IRSensorTypes.h`). The display widget is the base class of `WBP_IRDisplay`. | Built (interface and display widget, Phase 3 checkpoint 4; disk sink, Phase 5 checkpoint 2) |
+| `UIRRecordingSubsystem` | World subsystem | Owns and ticks the running recording session; live capture (`IR.Capture`). | Built (Phase 5, checkpoint 2) |
+| `FIRRecordingFormat` (`IRRecordingFormat.h`) | Pure helper | Recording file names, `frames.csv`, the 8-bit display value, `manifest.json`. | Built (Phase 5, checkpoint 2) |
 | `FIRScenarioClassRow`, `FIRScenarioProfile` | Struct, pure helper | Scenario rows and class lookup packing. | Built (Phase 2) |
 | `FIRSensorPresetRow`, `EIRPalette`, `EIRFidelity` (`IRSensorTypes.h`) | Struct, enums | Sensor preset rows; palette; fidelity presets. | Built (Phase 3, checkpoint 5A) |
-| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A); recording and local settings Phase 5 |
+| `UIRSensorSettings`, `UIRSensorLocalSettings` | Developer settings | Shared and machine-local plugin settings. | Built (shared, Phase 3 checkpoint 5A; recording, Phase 5 checkpoint 2); local settings Phase 5 checkpoint 4 |
 | `FInfraredSensorMath` | Struct | FOV, grade, and palette math, unit-tested. | Built (Phase 1) |
 | `FIRNoise`, `FIRTiming`, `FIRSampling`, `FIRGeometry`, `FIRDisplay`, `FIRParamRange` (`IRMath.h`) | Structs | Noise hash and Gaussian, frame index, detector integration blocks and render-pixel cap, slant range, interim display mapping, parameter clamping. Mirrored by `IRCommon.ush`, `IRSignal.ush`, and `IRSensor.ush`, unit-tested. | Built (Phase 3, checkpoints 1 and 3) |
 
@@ -551,17 +553,30 @@ pose, a parameter snapshot, and the stage 2 targets.
   first sensor whose owning actor has the widget's `SensorTag`, or the first sensor in the
   world. Sinks are called on the game thread after a frame is queued for rendering; a sink
   that keeps data must copy it before the next frame. The frame carries the sensor, frame
-  index, simulation time, pose, horizontal field of view, and both stage 2 targets; the
-  parameter snapshot arrives with the disk sink.
-- **Disk sink.** Reads targets back with `FRHIGPUTextureReadback` (asynchronous; the copy is
-  polled, not waited on) and writes files through the engine's ImageWriteQueue module. A
-  bounded number of frames is in flight. In fixed-step mode a full queue holds the next
-  tick, so no frame is dropped. In live captures a full queue drops frames and counts them.
+  index, simulation time, pose, horizontal field of view, both stage 2 targets, and the
+  parameter snapshot (`FIRSensorSnapshot`, from `UIRSensorComponent::MakeSnapshot`).
+- **Disk sink.** Built (Phase 5, checkpoint 2): `UIRDiskSink`. For each frame it enqueues,
+  on the render thread right after the frame's stage 2 draws, a copy of the display and
+  radiometric targets into an `FRHIGPUTextureReadback` (through a render-graph copy pass, so
+  the targets are in the right state). A render-thread poll copies a finished read-back into
+  memory without waiting on the GPU; the game thread then writes the frames of each sensor
+  in order: the PNG and EXR through the engine's image write queue, and a row of
+  `frames.csv`. A bounded number of frames is in flight per sensor (`FramesInFlight`,
+  default 4). In fixed-step mode a full queue holds the frame until the oldest is written,
+  so no frame is dropped; in live captures a full queue (read-back slots or the image write
+  queue) drops the frame and counts it in the manifest. When a session ends, every frame
+  in flight is written and the image write queue is flushed before the manifest is
+  completed.
+- **Live capture (FR-37).** Built (Phase 5, checkpoint 2): `UIRRecordingSubsystem`, a world
+  subsystem of play worlds. `IR.Capture Start [Label]` records every sensor in the world
+  until `IR.Capture Stop` or the end of play (also `StartCapture` and `StopCapture` from
+  Blueprint). On the realtime clock frames may drop; with fixed-step time installed
+  (`IR.FixedStep`) the session is a fixed-step one and writes every frame.
 
 ### 6.4 Output layout and formats
 
 ```
-<OutputRoot>/<YYYYMMDD-HHMMSS>_<SequenceName>/
+<OutputRoot>/<YYYYMMDD-HHMMSS>_<SequenceName or capture label>/
   manifest.json
   <SensorName>/
     frames.csv
@@ -570,7 +585,13 @@ pose, a parameter snapshot, and the stage 2 targets.
     <SensorName>.mp4                      (when encoding is enabled)
 ```
 
-- **Display.** 8-bit PNG, palette applied, detector resolution.
+- **Names.** `<OutputRoot>` is the `OutputRoot` setting (default `Saved/IRRecordings`). A
+  sensor's folder is its actor's name, with the component's name added when the actor has
+  several sensors; names keep letters, digits, `_`, and `-`. Frame files carry the sensor's
+  frame index, at least six digits.
+- **Display.** 8-bit PNG (grey in RGB, opaque), palette applied, detector resolution: the
+  display value in [0, 1] rounded to the nearest of 256 levels, without a transfer curve
+  (`FIRRecordingFormat::DisplayToByte`).
 - **Radiometric.** 32-bit float EXR, ZIP compression (the engine's EXR writer stores 32-bit
   float data as `FLOAT` channels and compresses with ZIP unless asked for no compression).
   Channels: R apparent temperature with noise (K), G class ID, B range (m); A is reserved
@@ -582,9 +603,18 @@ pose, a parameter snapshot, and the stage 2 targets.
 - **Metadata.** `frames.csv`, one row per written frame: `frame_index`, `sim_time_s`,
   `pos_x_cm`, `pos_y_cm`, `pos_z_cm`, `pitch_deg`, `yaw_deg`, `roll_deg`, `hfov_deg`,
   `detector_x`, `detector_y`, `supersample_k`, `frame_rate_hz`, `provider`, `profile`,
-  `ambient_c`, `netd_k`, `gain`, `level`, `palette`, `seed`.
-- **Manifest.** JSON: plugin version, engine version, sequence path, output rate, sensor and
-  fidelity presets, the full parameter set of each sensor and of the world, and the seeds.
+  `ambient_c`, `netd_k`, `gain`, `level`, `thermal_span_k`, `palette`, `seed`. The supersample
+  factor is the rendered one (after the render-pixel cap); `ambient_c` is empty when the
+  world has no environment, and `profile` reads `none`. Simulation time has nine decimals,
+  positions four, other decimals six.
+- **Manifest.** `manifest.json`, written when the session starts (`status` `recording`) and
+  completed when it ends (`complete`): `manifest_version`, `mode` (`live` or `fixed-step`),
+  `source` (sequence path or capture label), plugin and engine versions, `output_rate_hz`,
+  `radiometric`, `frames_in_flight`, start and finish times (UTC), and per sensor its name,
+  actor, parameters at the start (preset, detector, `k`, rate, field of view, provider,
+  profile, ambient, NETD, gain, level, span, palette, seed, trim), frames written and
+  dropped, and first and last frame; then the totals, the wall-clock duration, and the
+  throughput in frames per wall-clock second (NFR-3's recording figure).
 
 ### 6.5 Encoding
 
@@ -723,9 +753,12 @@ Two `UDeveloperSettings` classes use the engine configuration hierarchy:
   under Project Settings, Plugins, IR Sensor, and saved to `Config/DefaultGame.ini` in
   section `[/Script/InfraredSensor.IRSensorSettings]`, which is committed. Built
   (checkpoint 5): render-pixel cap (`MaxRenderMegapixels`, 12) and the sensor preset table
-  (`SensorPresetTable`, `DT_SensorPresets`). Phase 5 adds the output root (default
-  `Saved/IRRecordings`), encoder argument templates, warm-up frame count, and radiometric
-  channel set. Default presets are not settings: they are the C++ property defaults (NFR-8).
+  (`SensorPresetTable`, `DT_SensorPresets`). Built (Phase 5, checkpoint 2): `OutputRoot`
+  (empty means `Saved/IRRecordings`; a relative path is relative to the project folder;
+  recordings stay out of git under `Saved/` or in any folder named `IRRecordings`, both in
+  `.gitignore`),
+  `WarmupFrames` (30, used by the recorder), `bWriteRadiometric` (on), and `FramesInFlight`
+  (4). Encoder argument templates follow in checkpoint 4. Default presets are not settings: they are the C++ property defaults (NFR-8).
 - **`UIRSensorLocalSettings`** (`config=EditorPerProjectUserSettings`): machine-local
   settings, shown under Editor Preferences and saved under `Saved/Config`, which is
   git-ignored. Encoder executable path (default `ffmpeg` on `PATH`). Phase 5.
@@ -982,14 +1015,17 @@ Plugins/InfraredSensor/
               InfraredScenarioTypes.h, IRMath.h, IRBenchmarkSubsystem.h,
               IRSimClockSubsystem.h, IRSensorComponent.h, IRThermalEnvironment.h,
               IRSensorTypes.h, IRFrameSink.h, IRDisplayWidget.h, IRSensorSettings.h,
-              IRSensorInputComponent.h, IRContent.h, IRFixedStepTimeStep.h
+              IRSensorInputComponent.h, IRContent.h, IRFixedStepTimeStep.h,
+              IRRecordingFormat.h, IRDiskSink.h, IRRecordingSubsystem.h
     Private/  InfraredSensorModule.cpp, InfraredSensorActor.cpp, IRBenchmarkSubsystem.cpp,
               IRSimClockSubsystem.cpp, IRSensorComponent.cpp, IRThermalEnvironment.cpp,
               IRDisplayWidget.cpp, IRSensorSettings.cpp, IRSensorInputComponent.cpp,
               Tests/InfraredSensorMathTests.cpp, Tests/InfraredScenarioTests.cpp,
               Tests/IRMathTests.cpp, Tests/IRSensorControlTests.cpp,
-              IRFixedStepTimeStep.cpp, Tests/IRAssetTests.cpp,
-              Tests/IRFunctionalTests.cpp, Tests/IRSequencerTests.cpp
+              IRFixedStepTimeStep.cpp, IRRecordingFormat.cpp, IRDiskSink.cpp,
+              IRRecordingSubsystem.cpp, Tests/IRAssetTests.cpp,
+              Tests/IRFunctionalTests.cpp, Tests/IRSequencerTests.cpp,
+              Tests/IRRecordingFormatTests.cpp
   Content/
     MPC_IRWorld, M_IRSignal, M_IRSensorStage, M_IRDisplayUI, WBP_IRDisplay,
     Scenarios/DT_Scenario_Forest, Sensors/DT_SensorPresets, Input/IMC_IRSensorDefault,
@@ -998,7 +1034,7 @@ Plugins/InfraredSensor/
 
 Planned:
 
-- Source: `IRDiskSink`, `IRRecorder`, `IRSensorLocalSettings` (Phase 5).
+- Source: `IRRecorder`, `IRSensorLocalSettings` (Phase 5).
 - Content: `MF_IRAuthoredThermal` (Phase 6).
 - Module dependencies added as features land: `UMG`, `Slate`, `SlateCore` (built, checkpoint
   4); `DeveloperSettings` (built, 5A); `EnhancedInput` (built, 5B; the plugin descriptor
@@ -1035,7 +1071,8 @@ automation tests (NFR-8).
 - **Unit tests** (pure C++, `InfraredSensor.*`): FOV, palette and mapping, class lookup
   packing, PCG hash determinism and distribution, Box-Muller statistics, detector
   integration weights, frame-index computation, fixed-step time, time-step-aware filters,
-  setter clamping, Sequencer write-through to the setters, preset parsing.
+  setter clamping, Sequencer write-through to the setters, preset parsing, recording names,
+  `frames.csv`, the 8-bit display value, and `manifest.json`.
 - **Load-and-assert tests** (editor required, `InfraredSensor.Assets.*`, built in Phase 4):
   default asset paths; `MPC_IRWorld` parameter names; each material's domain, blendable
   location or shading model, exact parameter set, Custom node include, and collection
@@ -1056,7 +1093,10 @@ automation tests (NFR-8).
   `FarRange`: a panel at 50 m, 600 m, 2 km, and 20 km reads as its own range, which checks
   the correction of the engine's depth decode (section 3.1).
   `TwoSensors`: two sensors with different settings render their own views into their own
-  targets, neither disturbs the other, and both follow an ambient change.
+  targets, neither disturbs the other, and both follow an ambient change. `DiskSink`: six
+  frames with noise and edges, written through two read-back slots in fixed-step mode, give
+  EXR files equal to the radiometric target, PNG files equal to the 8-bit display value,
+  one `frames.csv` row each in order, and a complete manifest.
 - **Benchmark** (section 10.3): performance figures for NFR-3.
 - **Gate.** The engine-backed `pre-push` gate (Phase 4, `ci-plan.md` section 2) compiles the
   editor target and runs the unit, load-and-assert, and functional tests, in about a minute
