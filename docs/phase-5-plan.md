@@ -356,6 +356,27 @@ console input is given.
 - Documentation: `design.md` sections 5, 6, 8.1, 14, and 15; `asset-reference.md`;
   `requirements.md`; `README.md`; this plan's sign-off.
 
+Found while preparing the acceptance: Take Recorder records actors as spawnables by default,
+and the recorder gathered sensors before creating its sequence player, so a spawned replay
+sensor would not have been recorded. The recorder now places the sequence on its first frame
+first (`design.md` section 6.2). The recording workflow is in `asset-reference.md` section
+6.1.
+
+Procedure (Play-in-Editor, level with the sensors and an environment):
+
+1. Take: record a live flight of a sensor rig with Take Recorder (`asset-reference.md`
+   section 6.1), changing at least one sensor property during it (zoom or palette).
+2. Render it twice: `IR.Record <take>` twice in one session, with the H.264 preset.
+   Compared by file: every EXR, PNG, and `frames.csv` identical; frame indices from 0 at
+   30 Hz; the MP4 present, with the frame count of `frames.csv`.
+3. Throughput: one sensor set to the `ZenmuseH30T` preset (1280×1024, 30 Hz), and
+   `IR.Record Frames=1800 Fidelity=Standard BeautyView=0` (60 s at 30 Hz), or a 60 s take.
+   NFR-3 is met when `wall_clock_s` in the manifest is at most 360 (it excludes the
+   warm-up). The session takes several gigabytes on disk.
+
+Verified 2026-11-12 (gate run `20261112-193918`, 51 tests passed, with the recorder change
+above): section 7.
+
 ## 5. Scope boundaries
 
 Out of scope: recording in packaged builds, live encoding and streaming, the Movie Render
@@ -370,5 +391,41 @@ cross-GPU tolerance (section 2 item 5); image baselines across commits (`backlog
 | 2. Disk sink and outputs | Done |
 | 3. Recorder (render mode) | Done |
 | 4. Range precision | Done |
-| 5. Encoding | In progress |
-| 6. Acceptance and sign-off | Planned |
+| 5. Encoding | Done |
+| 6. Acceptance and sign-off | Done |
+
+## 7. Phase 5 sign-off (2026-11-12)
+
+Acceptance criteria from `requirements.md` section 4.5, each with its evidence. The take,
+`TestTake`, is a 25 s Take Recorder take of a `DefaultPawn` rig carrying a `ZenmuseH30T`
+sensor, flown in Play-in-Editor in `L_InfraredTest` and recorded as a spawnable, with zoom
+and level changed during the flight (`asset-reference.md` section 6.1).
+
+| Criterion | Evidence | Result |
+| --- | --- | --- |
+| A Take Recorder take of a live flight replays in render mode and produces a 30 Hz PNG, EXR, and CSV sequence plus a session manifest | Sessions `20261112-225632_TestTake` and `20261112-230406_TestTake`: the replayed rig's sensor wrote 750 frames at 30 Hz (frame indices 0 to 749, simulation time n / 30), none dropped, with 649 distinct positions, and the field of view (16.8° to 36°) and level (-0.44 to 1.0) changing as flown; manifests `complete`, `fixed-step`, source the take's path | Met |
+| Rendering the same take twice produces identical radiometric frames; the gate's determinism test passes | The replayed sensor's 750 EXR files, 750 PNG files, and `frames.csv` are byte-identical between the two renders; so are the 436 files of each of the two `Lepton35` sensors, and every sensor's `frames.csv`. `InfraredSensor.Functional.Determinism` passes in the gate | Met |
+| The display sequence encodes to MP4 through the configured encoder | Each render encoded every sensor in the background (ffmpeg 7.1.1 from `PATH`); the rig's H.264 MP4 is 1280×1024 at 30/1 with 750 frames (ffprobe), the same size in both renders. FFV1 output equals the PNGs pixel for pixel (checkpoint 5) | Met |
+| Render throughput for the H30T sensor preset at Standard fidelity meets NFR-3 | `20261112-231331_Record`: 1800 frames of the H30T at `k = 2` (60 s at 30 Hz), beauty view off, with two `Lepton35` sensors also recorded, in 214.6 s of wall-clock time (limit 360 s): 8.4 output steps per second against the required 5 (`design.md` section 10.1) | Met |
+
+Defects and limits found in Phase 5, each fixed or recorded:
+
+- A reused read-back slot could be written with the previous frame (checkpoint 3; slots
+  now pass through a queued state).
+- Frames in which the play world did not tick consumed steps (checkpoint 3; the recorder
+  counts its own steps).
+- The 16-bit signal target spaced ranges 16 m apart at 20 to 32 km and flipped a few range
+  values by one step between runs (checkpoint 4; the target is 32-bit, NFR-2 gained a
+  precision clause). An unexplained 0.8 mm short-range depth offset is in `backlog.md`.
+- The encoder opened console windows when started through a launcher such as the
+  Chocolatey ffmpeg shim (checkpoint 5; it now starts with a hidden console).
+- Sensors spawned by a take were not recorded (checkpoint 6; the recorder places the
+  sequence before gathering sensors).
+- The first render of the acceptance take recorded an extra, stale sensor component on the
+  replayed copy after the rig's Blueprint was recompiled; the second render did not
+  (`asset-reference.md` section 6.1). The comparison above is between the replayed rig's
+  sensor in both renders.
+
+Carried forward (`backlog.md`): cross-GPU tolerance (NFR-7, second half), recording in
+packaged builds, live encoding and streaming, the Movie Render Queue adapter, the noise-free
+temperature channel, and the short-range depth offset.

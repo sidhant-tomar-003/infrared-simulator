@@ -367,7 +367,7 @@ engine-relevant files. Engine discovery from the project's engine association. P
   uniform surface under `k`; noise determinism and CPU and GPU noise parity; slant range;
   two sensors at once.
 
-### Phase 5: Recording and replay
+### Phase 5: Recording and replay (complete)
 
 Fixed-step clock, render mode, disk sink (PNG, EXR, CSV, manifest), encoding through the
 configured encoder, plugin settings, Take Recorder workflow, and determinism tests. Plan:

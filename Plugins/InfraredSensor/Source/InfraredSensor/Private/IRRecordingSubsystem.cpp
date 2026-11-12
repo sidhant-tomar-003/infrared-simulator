@@ -26,6 +26,19 @@ FString FidelityName(EIRFidelity Fidelity)
 {
 	return StaticEnum<EIRFidelity>()->GetNameStringByValue(static_cast<int64>(Fidelity));
 }
+
+/** Stops a player the recording will not use (removing what it spawned) and destroys its actor. */
+void DiscardPlayer(ULevelSequencePlayer* Player, ALevelSequenceActor* Actor)
+{
+	if (Player)
+	{
+		Player->Stop();
+	}
+	if (Actor)
+	{
+		Actor->Destroy();
+	}
+}
 } // namespace IRRecordingSubsystemPrivate
 
 TArray<UIRSensorComponent*> UIRRecordingSubsystem::GatherSensors() const
@@ -61,10 +74,28 @@ bool UIRRecordingSubsystem::StartRecording(const FIRRecordOptions& Options)
 		return false;
 	}
 
+	// The sequence plays from a player the recorder owns, which never advances on its own: each
+	// step sets its time explicitly. It is placed on its first frame before the sensors are
+	// gathered, so sensors the sequence spawns (Take Recorder records actors as spawnables by
+	// default) are recorded too.
+	ALevelSequenceActor* NewSequenceActor = nullptr;
+	ULevelSequencePlayer* NewPlayer = nullptr;
+	if (Options.Sequence)
+	{
+		NewPlayer = ULevelSequencePlayer::CreateLevelSequencePlayer(World, Options.Sequence, FMovieSceneSequencePlaybackSettings(), NewSequenceActor);
+		if (!NewPlayer)
+		{
+			UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Record: no player could be created for %s."), *Options.Sequence->GetPathName());
+			return false;
+		}
+		NewPlayer->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(NewPlayer->GetStartTime().Time, EUpdatePositionMethod::Jump));
+	}
+
 	const TArray<UIRSensorComponent*> Sensors = GatherSensors();
 	if (Sensors.Num() == 0)
 	{
 		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Record: no IR sensor in this world has begun play; nothing to record."));
+		IRRecordingSubsystemPrivate::DiscardPlayer(NewPlayer, NewSequenceActor);
 		return false;
 	}
 
@@ -80,28 +111,15 @@ bool UIRRecordingSubsystem::StartRecording(const FIRRecordOptions& Options)
 		UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Record: output rate %.3f Hz is below the fastest sensor's %.3f Hz; that sensor skips frames."), RateHz, FastestHz);
 	}
 
-	// The sequence plays from a player the recorder owns, which never advances on its own: each
-	// step sets its time explicitly.
-	ALevelSequenceActor* NewSequenceActor = nullptr;
-	ULevelSequencePlayer* NewPlayer = nullptr;
 	int64 Frames = FMath::Max(1, Options.FrameCount);
-	if (Options.Sequence)
+	if (NewPlayer)
 	{
-		NewPlayer = ULevelSequencePlayer::CreateLevelSequencePlayer(World, Options.Sequence, FMovieSceneSequencePlaybackSettings(), NewSequenceActor);
-		if (!NewPlayer)
-		{
-			UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Record: no player could be created for %s."), *Options.Sequence->GetPathName());
-			return false;
-		}
 		const double DurationSeconds = NewPlayer->GetDuration().AsSeconds();
 		Frames = FMath::FloorToInt64(DurationSeconds * RateHz + IRRecordingSubsystemPrivate::FrameCountTolerance);
 		if (Frames < 1)
 		{
 			UE_LOG(LogInfraredSensor, Warning, TEXT("IR.Record: %s lasts %.3f s, shorter than one frame at %.3f Hz."), *Options.Sequence->GetPathName(), DurationSeconds, RateHz);
-			if (NewSequenceActor)
-			{
-				NewSequenceActor->Destroy();
-			}
+			IRRecordingSubsystemPrivate::DiscardPlayer(NewPlayer, NewSequenceActor);
 			return false;
 		}
 	}
@@ -109,10 +127,7 @@ bool UIRRecordingSubsystem::StartRecording(const FIRRecordOptions& Options)
 	UIRFixedStepTimeStep* TimeStep = UIRFixedStepTimeStep::Install(RateHz);
 	if (!TimeStep)
 	{
-		if (NewSequenceActor)
-		{
-			NewSequenceActor->Destroy();
-		}
+		IRRecordingSubsystemPrivate::DiscardPlayer(NewPlayer, NewSequenceActor);
 		return false;
 	}
 	// The recorder counts the steps: one per tick of this world's actors (OnWorldPreActorTick).

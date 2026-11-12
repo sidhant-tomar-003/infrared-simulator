@@ -545,7 +545,7 @@ falls below the sensor rate, frame indices are skipped; live output is not frame
 ## 6. Recording and replay
 
 Status: Built (Phase 5): disk sink and live capture (checkpoint 2), render mode
-(checkpoint 3). Planned: encoding (checkpoint 5).
+(checkpoint 3), encoding (checkpoint 5); accepted 2026-11-12 (`phase-5-plan.md` section 7).
 
 ### 6.1 Drivers
 
@@ -575,8 +575,10 @@ whatever the world does. `Rate` defaults to the highest frame rate among the sen
 `Fidelity` to `Custom` (each sensor keeps its supersample factor), `BeautyView` to 1, and
 `Warmup` to the `WarmupFrames` setting. `OnRecordingFinished` reports the end to Blueprint.
 
-1. Every sensor in the world that has begun play is recorded; sensors spawned later are
-   not.
+1. Every sensor in the world that has begun play is recorded, including those the
+   sequence spawns on its first frame (the recorder places the sequence there before it
+   gathers the sensors, so a take recorded as spawnables is covered); sensors spawned later
+   are not.
 2. The recorder creates its own player for the sequence (`ULevelSequencePlayer`, never
    started, so it does not advance on its own); the recording covers the playback range,
    `floor(duration * rate)` frames. Without a sequence, the frame count is given. The
@@ -1011,6 +1013,18 @@ NFR-3, checked against these runs:
 | Video memory within 8 GB for every preset combination; the cap lowers `k` where needed | The cap lowers the H30T at Reference to `k = 3` (11.80 MP); persistent targets at most 119 MB, the process 1.8 GB; transient scene textures not measured (lower bound) | Met, with the stated limit |
 
 All figures are for the light benchmark scene. Dense scenes are measured in Phase 9.
+
+#### Recording throughput (2026-11-12, Phase 5 acceptance)
+
+NFR-3's recording figure, read from the manifest of a render-mode recording in
+Play-in-Editor (`L_InfraredTest`, a landscape level heavier than the benchmark map):
+`IR.Record Frames=1800 Fidelity=Standard BeautyView=0` with one sensor at the
+`ZenmuseH30T` preset (1280×1024, `k = 2`, 5.24 render megapixels) and two `Lepton35`
+sensors at 8.7 Hz also recorded. 1800 frames of the H30T (60 s at 30 Hz) and 522 of each
+Lepton were written, none dropped, in 214.6 s of wall-clock time, warm-up excluded: 8.4
+output steps per second, 13.3 written frames per second across the three sensors, against
+the required 5 (6 minutes for the clip). The session took 15 GB on disk (PNG, EXR, and an
+H.264 MP4 of 1.7 MB per sensor).
 
 #### Signal target at 32-bit float (2026-11-12, Phase 5 checkpoint 4)
 
